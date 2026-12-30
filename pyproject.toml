@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "carla-new-python"
+version = "0.1.0"
+description = "Experimental redesigned Python client for CARLA"
+readme = "README.md"
+requires-python = ">=3.15"
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2.0", "ruff>=0.17.8"]
