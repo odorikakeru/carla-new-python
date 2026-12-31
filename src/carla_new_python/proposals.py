@@ -366,6 +366,7 @@ class ControllerRuntime[ControllerResult]:
     def _publish_generation(self, frame: FrameData, generation: int) -> ProposalSnapshot:
         with self._condition:
             self._swapping = True
+            self._condition.notify_all()
             try:
                 while any(slot.write_lease for slot in self._slots):
                     self._condition.wait()

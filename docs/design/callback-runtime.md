@@ -361,6 +361,14 @@ includes dispatcher failures and dependent controller failures explicitly.
 Shutdown does not reinterpret a dependent failure as successful work or remove
 the original dispatcher error.
 
+This completed-failure retention is separate from pending-delivery bounds:
+`delivery_capacity` limits active delivery state, but `_failures` currently
+retains each completed controller/prerequisite failure until shutdown. Callers
+must therefore treat the orchestrator as having finite pending work but
+potentially growing failure history during a long-running session. Selecting a
+new failure-retention policy is intentionally deferred and is not implied by
+the bounded-delivery guarantee.
+
 If shutdown interrupts a multi-scope dispatch admission, the orchestrator
 raises `FrameOrchestratorClosed` with the partial `FrameOrchestrationDelivery`.
 Accepted controllers whose own prerequisites were admitted may still run.
@@ -381,6 +389,15 @@ executor callbacks, proposer callbacks, and controller callbacks. Rejection
 avoids joining a thread that cannot return until the callback completes.
 The orchestrator remains drain-only: it never forcibly terminates a Python
 thread and has no cancellation or deadline policy.
+
+Lifecycle ownership starts when `start()` transitions the orchestrator from
+`NEW` to `STARTING`. A concurrent shutdown then requests closure and waits for
+startup to finish cleanup; startup cannot later transition the closed runtime
+back to `RUNNING`. A shutdown that wins before the `NEW` reservation closes the
+runtime, and a later `start()` is rejected. If controller-task enqueue fails
+partway through a delivery, every accepted task continues, every unaccepted
+receipt completes with the original enqueue exception, and delivery-capacity
+accounting is released only after all controller receipts are terminal.
 
 ## Current limitations and open design work
 

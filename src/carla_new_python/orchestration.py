@@ -143,6 +143,7 @@ class FrameOrchestrationDelivery:
 
 class _OrchestratorState(Enum):
     NEW = auto()
+    STARTING = auto()
     RUNNING = auto()
     CLOSING = auto()
     CLOSED = auto()
@@ -160,13 +161,14 @@ class _DeliveryProgress:
     remaining: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _ControllerTask:
     controller: _ControllerRegistration
     receipt: ControllerExecutionReceipt[object]
     scope_receipts: Mapping[str, FrameDispatchReceipt]
     admission_failure: FrameDispatcherClosed | None
     progress: _DeliveryProgress
+    enqueued: bool = False
 
 
 class _ControllerWorker:
@@ -200,6 +202,7 @@ class _ControllerWorker:
             if self._closed:
                 raise RuntimeError('controller worker is closed')
             self._tasks.append(task)
+            task.enqueued = True
             self._condition.notify()
 
     def close(self) -> None:
@@ -310,15 +313,16 @@ class FrameOrchestrator:
             self._ensure_new()
             if not self._registrations:
                 raise ValueError('at least one controller registration is required')
+            self._state = _OrchestratorState.STARTING
+            self._condition.notify_all()
 
-        startup_errors: list[BaseException] = []
         try:
             self._dispatcher.start()
         except BaseException as exception:
             self._finish_startup_failure(exception)
-            return
 
         attempted: list[_ControllerWorker] = []
+        startup_errors: list[BaseException] = []
         try:
             for registration in self._registrations.values():
                 worker = _ControllerWorker(self, registration)
@@ -333,14 +337,18 @@ class FrameOrchestrator:
                 startup_errors.append(cleanup_exception)
             self._close_and_join_workers(attempted, startup_errors)
             self._shutdown_runtimes(startup_errors)
-            with self._condition:
-                self._state = _OrchestratorState.CLOSED
-                self._condition.notify_all()
+            self._complete_shutdown(startup_errors)
             self._raise_startup_failures(startup_errors)
 
         with self._condition:
-            self._state = _OrchestratorState.RUNNING
-            self._condition.notify_all()
+            if self._state is _OrchestratorState.STARTING:
+                self._state = _OrchestratorState.RUNNING
+                self._condition.notify_all()
+                startup_closed = False
+            else:
+                startup_closed = True
+        if startup_closed:
+            self._drain_owned_runtimes()
 
     def submit(self, frame: FrameData) -> FrameOrchestrationDelivery:
         """Admit one frame to all prerequisite scopes and queue eligible controllers."""
@@ -370,12 +378,14 @@ class FrameOrchestrator:
                         exception.frame,
                         exception.accepted_receipts,
                     )
-                delivery = self._queue_delivery(submission, admission_failure)
             except BaseException:
                 with self._condition:
                     self._pending_deliveries -= 1
                     self._condition.notify_all()
                 raise
+
+            try:
+                delivery = self._queue_delivery(submission, admission_failure)
             finally:
                 with self._condition:
                     self._active_submissions -= 1
@@ -392,7 +402,13 @@ class FrameOrchestrator:
         """Stop admission, drain scope and controller work, and release owned runtimes."""
         self._reject_owned_shutdown()
         with self._condition:
-            if self._state in (_OrchestratorState.NEW, _OrchestratorState.RUNNING):
+            if self._state is _OrchestratorState.STARTING:
+                self._state = _OrchestratorState.CLOSING
+                self._condition.notify_all()
+                while self._state is _OrchestratorState.CLOSING:
+                    self._condition.wait()
+                owns_shutdown = False
+            elif self._state in (_OrchestratorState.NEW, _OrchestratorState.RUNNING):
                 self._state = _OrchestratorState.CLOSING
                 self._condition.notify_all()
                 owns_shutdown = True
@@ -418,35 +434,46 @@ class FrameOrchestrator:
         controller_receipts: dict[str, ControllerExecutionReceipt[object]] = {}
         tasks: list[tuple[_ControllerWorker, _ControllerTask]] = []
         progress = _DeliveryProgress(len(self._registrations))
-        for name, registration in self._registrations.items():
-            receipt = ControllerExecutionReceipt[object](
-                name,
+        try:
+            for name, registration in self._registrations.items():
+                receipt = ControllerExecutionReceipt[object](
+                    name,
+                    submission.delivery_id,
+                    submission.frame,
+                    registration.prerequisites,
+                )
+                controller_receipts[name] = receipt
+                tasks.append(
+                    (
+                        self._workers[name],
+                        _ControllerTask(
+                            registration,
+                            receipt,
+                            receipts_by_scope,
+                            admission_failure,
+                            progress,
+                        ),
+                    )
+                )
+            delivery = FrameOrchestrationDelivery(
                 submission.delivery_id,
                 submission.frame,
-                registration.prerequisites,
+                receipts_by_scope,
+                MappingProxyType(controller_receipts),
             )
-            controller_receipts[name] = receipt
-            tasks.append(
-                (
-                    self._workers[name],
-                    _ControllerTask(
-                        registration,
-                        receipt,
-                        receipts_by_scope,
-                        admission_failure,
-                        progress,
-                    ),
-                )
-            )
-
-        delivery = FrameOrchestrationDelivery(
-            submission.delivery_id,
-            submission.frame,
-            receipts_by_scope,
-            MappingProxyType(controller_receipts),
-        )
-        for worker, task in tasks:
-            worker.submit(task)
+        except BaseException as exception:
+            progress.remaining = len(tasks)
+            if not tasks:
+                self._release_uncreated_delivery()
+            else:
+                self._fail_unenqueued_tasks(tasks, exception)
+            raise
+        try:
+            for worker, task in tasks:
+                worker.submit(task)
+        except BaseException as exception:
+            self._fail_unenqueued_tasks(tasks, exception)
+            raise
         return delivery
 
     def _all_prerequisites(self) -> tuple[str, ...]:
@@ -523,6 +550,29 @@ class FrameOrchestrator:
         task.receipt._complete_with_failure(failure)
         self._finish_controller(task)
 
+    def _fail_unenqueued_tasks(
+        self,
+        tasks: list[tuple[_ControllerWorker, _ControllerTask]],
+        exception: BaseException,
+    ) -> None:
+        for _, task in tasks:
+            if task.enqueued or task.receipt.completed:
+                continue
+            failure = FrameOrchestrationFailure(
+                controller=task.controller.name,
+                delivery_id=task.receipt.delivery_id,
+                frame=task.receipt.frame,
+                stage='admission',
+                prerequisite_scope=None,
+                original_exception=exception,
+            )
+            self._complete_controller_failure(task, failure)
+
+    def _release_uncreated_delivery(self) -> None:
+        with self._condition:
+            self._pending_deliveries -= 1
+            self._condition.notify_all()
+
     def _finish_controller(self, task: _ControllerTask) -> None:
         with self._condition:
             task.progress.remaining -= 1
@@ -554,6 +604,9 @@ class FrameOrchestrator:
 
         self._close_and_join_workers(tuple(self._workers.values()), errors)
         self._shutdown_runtimes(errors)
+        self._complete_shutdown(errors)
+
+    def _complete_shutdown(self, errors: list[BaseException]) -> None:
         with self._condition:
             if self._failures:
                 errors.extend(self._failures)
@@ -592,9 +645,7 @@ class FrameOrchestrator:
     def _finish_startup_failure(self, exception: BaseException) -> None:
         errors = [exception]
         self._shutdown_runtimes(errors)
-        with self._condition:
-            self._state = _OrchestratorState.CLOSED
-            self._condition.notify_all()
+        self._complete_shutdown(errors)
         self._raise_startup_failures(errors)
 
     def _raise_startup_failures(self, errors: list[BaseException]) -> None:

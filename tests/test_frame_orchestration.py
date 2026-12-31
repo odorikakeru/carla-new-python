@@ -2,6 +2,7 @@ from threading import Barrier, Event, Lock, Thread, enumerate
 
 import pytest
 
+import carla_new_python.orchestration as orchestration_runtime
 from carla_new_python import (
     CallbackScope,
     ControllerRuntime,
@@ -460,6 +461,161 @@ def test_repeated_shutdown_and_post_shutdown_submission_are_safe() -> None:
         orchestrator.submit(_frame(2))
     assert not any(thread.name.startswith('carla-orchestrator-') for thread in enumerate())
     assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
+
+
+def test_shutdown_waits_for_startup_and_prevents_running_restoration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+    )
+    orchestrator = FrameOrchestrator(dispatcher)
+    orchestrator.register_controller(
+        'controller',
+        ControllerRuntime(lambda _frame, _proposals: None),
+        prerequisites=['scope'],
+    )
+    dispatcher_starting = Event()
+    release_dispatcher_start = Event()
+    shutdown_finished = Event()
+    original_start = dispatcher.start
+    start_errors: list[BaseException] = []
+    shutdown_errors: list[BaseException] = []
+
+    def delayed_start() -> None:
+        dispatcher_starting.set()
+        assert release_dispatcher_start.wait(_WAIT_TIMEOUT)
+        original_start()
+
+    monkeypatch.setattr(dispatcher, 'start', delayed_start)
+
+    def start() -> None:
+        try:
+            orchestrator.start()
+        except BaseException as exception:
+            start_errors.append(exception)
+
+    def shutdown() -> None:
+        try:
+            orchestrator.shutdown()
+        except BaseException as exception:
+            shutdown_errors.append(exception)
+        finally:
+            shutdown_finished.set()
+
+    starting = Thread(target=start)
+    starting.start()
+    _wait(dispatcher_starting)
+    stopping = Thread(target=shutdown)
+    stopping.start()
+    assert not shutdown_finished.wait(0.05)
+
+    release_dispatcher_start.set()
+    _join(starting)
+    _join(stopping)
+
+    assert start_errors == []
+    assert shutdown_errors == []
+    assert shutdown_finished.is_set()
+    with pytest.raises(FrameOrchestratorClosed):
+        orchestrator.submit(_frame(1))
+    orchestrator.shutdown()
+    assert not any(thread.name.startswith('carla-orchestrator-') for thread in enumerate())
+    assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
+
+
+def test_shutdown_before_start_reservation_prevents_later_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+    )
+    orchestrator = FrameOrchestrator(dispatcher)
+    orchestrator.register_controller(
+        'controller',
+        ControllerRuntime(lambda _frame, _proposals: None),
+        prerequisites=['scope'],
+    )
+    dispatcher_closing = Event()
+    release_dispatcher_shutdown = Event()
+    original_shutdown = dispatcher.shutdown
+
+    def delayed_shutdown() -> None:
+        dispatcher_closing.set()
+        assert release_dispatcher_shutdown.wait(_WAIT_TIMEOUT)
+        original_shutdown()
+
+    monkeypatch.setattr(dispatcher, 'shutdown', delayed_shutdown)
+    stopping = Thread(target=orchestrator.shutdown)
+    stopping.start()
+    _wait(dispatcher_closing)
+
+    with pytest.raises(RuntimeError, match='configured while new'):
+        orchestrator.start()
+
+    release_dispatcher_shutdown.set()
+    _join(stopping)
+    orchestrator.shutdown()
+    with pytest.raises(FrameOrchestratorClosed):
+        orchestrator.submit(_frame(1))
+
+
+def test_enqueue_failure_after_acceptance_drains_and_preserves_original_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = RuntimeError('controller task enqueue failed')
+    first_called = Event()
+    second_called = Event()
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    orchestrator = FrameOrchestrator(dispatcher)
+    for name, called in (('first', first_called), ('second', second_called), ('third', Event())):
+        orchestrator.register_controller(
+            name,
+            ControllerRuntime(lambda _frame, _proposals, called=called: called.set()),
+            prerequisites=['scope'],
+        )
+    orchestrator.start()
+    original_submit = orchestration_runtime._ControllerWorker.submit
+    original_fail_unenqueued = orchestrator._fail_unenqueued_tasks
+    receipts = []
+
+    def fail_after_enqueue(worker, task) -> None:
+        original_submit(worker, task)
+        if task.controller.name == 'second':
+            raise marker
+
+    def capture_failures(tasks, exception) -> None:
+        receipts.extend(task.receipt for _, task in tasks)
+        original_fail_unenqueued(tasks, exception)
+
+    monkeypatch.setattr(orchestration_runtime._ControllerWorker, 'submit', fail_after_enqueue)
+    monkeypatch.setattr(orchestrator, '_fail_unenqueued_tasks', capture_failures)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        orchestrator.submit(_frame(1))
+
+    assert exc_info.value is marker
+    _wait(first_called)
+    _wait(second_called)
+    assert orchestrator.pending_deliveries == 0
+    assert len(receipts) == 3
+    assert all(receipt.completed for receipt in receipts)
+    assert [receipt.succeeded for receipt in receipts] == [True, True, False]
+    failures = orchestrator.failures
+    assert [failure.controller for failure in failures] == ['third']
+    assert failures[0].stage == 'admission'
+    assert failures[0].original_exception is marker
+
+    with pytest.raises(FrameOrchestrationError) as shutdown_info:
+        orchestrator.shutdown()
+    assert failures[0] in shutdown_info.value.exceptions
 
 
 def test_concurrent_shutdown_waiters_drain_active_controller_work() -> None:
