@@ -12,11 +12,11 @@ behavior is to be prototyped in Python before considering native optimization.
 
 ## Status and scope
 
-This repository is scaffolding and design documentation only: no CARLA client,
-simulator connection, native bindings, scheduler, controllers, or proposal
-buffers are implemented. It is not a drop-in replacement for CARLA's Python API,
-and no performance improvements are claimed. CARLA hardware is not currently
-available; development and tests must not require a CARLA server.
+This repository implements only a small, hardware-independent Python callback
+scheduling core. There is no CARLA client, simulator connection, native binding,
+parallel executor, controller, or proposal buffer. It is not a drop-in
+replacement for CARLA's Python API, and no performance improvements are claimed.
+Development and tests do not require a CARLA server.
 
 ## Development
 
@@ -30,6 +30,9 @@ python -m pytest
 
 These checks need no CARLA server, Unreal Engine, C++ compiler, or GPU. CI runs
 them on standard CPython 3.15.
+
+See the [callback scheduling prototype](docs/callback-scheduling.md) for the
+implemented API, an example, and explicitly deferred features.
 
 ## Roadmap
 

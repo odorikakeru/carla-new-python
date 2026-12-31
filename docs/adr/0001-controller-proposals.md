@@ -35,7 +35,7 @@ The scheduler publishes the callback's return value **after the callback finishe
 **Advanced mode:**
 
 ```python
-@vehicle.proposer(mode="advanced")
+@vehicle.proposer(mode='advanced')
 def advanced_proposer(frame: FrameData, proposal: Proposal[ProposalValue]) -> None:
     value = calculate(frame)
     proposal.update(value)
