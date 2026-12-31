@@ -1,6 +1,11 @@
 import pytest
 
-from carla_new_python import CallbackGraphError, CallbackPhase, CallbackScope
+from carla_new_python import (
+    CallbackGraphError,
+    CallbackPhase,
+    CallbackScope,
+    RegisteredCallback,
+)
 
 
 def test_registration_and_execution() -> None:
@@ -27,6 +32,66 @@ def test_higher_priority_runs_before_lower_priority() -> None:
     scope.build_schedule().execute()
 
     assert calls == ['high', 'default', 'low']
+
+
+def test_same_function_can_be_registered_more_than_once() -> None:
+    scope = CallbackScope()
+    calls: list[str] = []
+
+    def callback() -> None:
+        calls.append('callback')
+
+    first = scope.register(callback)
+    second = scope.register(callback)
+    scope.add_dependency(second, after=first)
+
+    plan = scope.build_schedule()
+    plan.execute()
+
+    assert first is not second
+    assert plan.callbacks == (first, second)
+    assert calls == ['callback', 'callback']
+
+
+def test_same_function_registrations_keep_independent_options() -> None:
+    scope = CallbackScope()
+    calls: list[str] = []
+
+    def callback() -> None:
+        calls.append('callback')
+
+    first = scope.register(callback, priority=-5, phase=CallbackPhase.FIRST)
+    second = scope.register(callback, priority=8, phase=CallbackPhase.MAIN)
+    plan = scope.build_schedule()
+    plan.execute()
+
+    assert plan.callbacks == (first, second)
+    assert first.priority == -5
+    assert second.priority == 8
+    assert calls == ['callback', 'callback']
+
+
+def test_bound_methods_from_different_instances_are_independent() -> None:
+    scope = CallbackScope()
+    calls: list[str] = []
+
+    class Recorder:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def record(self) -> None:
+            calls.append(self.name)
+
+    first = scope.register(Recorder('first').record)
+    second = scope.register(Recorder('second').record)
+    scope.add_dependency(second, after=first)
+
+    plan = scope.build_schedule()
+    plan.execute()
+
+    assert first is not second
+    assert plan.callbacks == (first, second)
+    assert calls == ['first', 'second']
 
 
 def test_equal_priority_order_is_not_part_of_contract() -> None:
@@ -61,6 +126,18 @@ def test_single_dependency_precedes_dependent_despite_priority() -> None:
     scope.build_schedule().execute()
 
     assert calls == ['prerequisite', 'dependent']
+
+
+def test_priority_only_applies_to_currently_ready_callbacks() -> None:
+    scope = CallbackScope()
+    calls: list[str] = []
+    prerequisite = scope.register(lambda: calls.append('prerequisite'), priority=-10)
+    scope.register(lambda: calls.append('independent'), priority=0)
+    scope.register(lambda: calls.append('dependent'), priority=10, after=prerequisite)
+
+    scope.build_schedule().execute()
+
+    assert calls == ['independent', 'prerequisite', 'dependent']
 
 
 def test_multiple_dependencies_complete_before_dependent() -> None:
@@ -106,16 +183,38 @@ def test_dependency_on_later_phase_is_rejected() -> None:
         scope.build_schedule()
 
 
-def test_unknown_or_unregistered_dependency_is_rejected() -> None:
+def test_dependency_on_unregistered_handle_is_rejected_during_plan_build() -> None:
+    scope = CallbackScope()
+    unregistered = RegisteredCallback(lambda: None, 0, CallbackPhase.MAIN, scope)
+    scope.register(lambda: None, after=unregistered)
+
+    with pytest.raises(CallbackGraphError, match='unregistered'):
+        scope.build_schedule()
+
+
+@pytest.mark.parametrize('invalid', ['callback', 42, object()])
+def test_malformed_after_is_rejected_during_registration(invalid: object) -> None:
     scope = CallbackScope()
 
-    def not_registered() -> None:
-        pass
+    with pytest.raises(TypeError, match='after.*registration handle'):
+        scope.register(lambda: None, after=invalid)  # type: ignore[arg-type]
 
-    scope.register(lambda: None, after=not_registered)  # type: ignore[arg-type]
 
-    with pytest.raises(CallbackGraphError, match='unknown or unregistered'):
-        scope.build_schedule()
+def test_malformed_after_item_is_rejected_during_registration() -> None:
+    scope = CallbackScope()
+
+    with pytest.raises(TypeError, match=r'item 1 has type str'):
+        scope.register(
+            lambda: None,
+            after=[scope.register(lambda: None), 'callback'],  # type: ignore[list-item]
+        )
+
+
+def test_decorator_validates_after_when_created() -> None:
+    scope = CallbackScope()
+
+    with pytest.raises(TypeError, match='after.*registration handle'):
+        scope.callback(after='callback')  # type: ignore[arg-type]
 
 
 def test_scopes_have_independent_scheduling_state() -> None:
@@ -144,3 +243,22 @@ def test_callback_exceptions_propagate() -> None:
 
     with pytest.raises(RuntimeError, match='callback failed'):
         scope.build_schedule().execute()
+
+
+def test_existing_plan_preserves_order_after_graph_changes() -> None:
+    scope = CallbackScope()
+    calls: list[str] = []
+    first = scope.register(lambda: calls.append('first'), priority=0)
+    second = scope.register(lambda: calls.append('second'), priority=10)
+    original_plan = scope.build_schedule()
+
+    scope.register(lambda: calls.append('new'), priority=20)
+    scope.add_dependency(second, after=first)
+    updated_plan = scope.build_schedule()
+
+    original_plan.execute()
+    assert calls == ['second', 'first']
+
+    calls.clear()
+    updated_plan.execute()
+    assert calls == ['new', 'first', 'second']

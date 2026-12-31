@@ -6,9 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from heapq import heappop, heappush
-from typing import TypeVar
-
-_Result = TypeVar('_Result', covariant=True)
+from typing import Protocol
 
 
 class CallbackPhase(IntEnum):
@@ -21,6 +19,28 @@ class CallbackPhase(IntEnum):
 
 class CallbackGraphError(ValueError):
     """Raised when callback dependencies cannot form a valid schedule."""
+
+
+class _CallbackRegistration(Protocol):
+    @property
+    def function(self) -> Callable[[], object]: ...
+
+    @property
+    def priority(self) -> int: ...
+
+    @property
+    def phase(self) -> CallbackPhase: ...
+
+    @property
+    def _scope(self) -> CallbackScope: ...
+
+    @property
+    def _dependencies(self) -> list[object]: ...
+
+    @property
+    def dependencies(self) -> tuple[object, ...]: ...
+
+    def __call__(self) -> object: ...
 
 
 @dataclass(eq=False, frozen=True)
@@ -45,9 +65,9 @@ class RegisteredCallback[CallbackResult]:
 
 @dataclass(frozen=True)
 class CallbackPlan:
-    """An immutable, validated callback order that executes sequentially."""
+    """An immutable sequential order, not a frozen dependency graph."""
 
-    callbacks: tuple[RegisteredCallback[object], ...]
+    callbacks: tuple[_CallbackRegistration, ...]
 
     def execute(self) -> tuple[object, ...]:
         """Execute callbacks in plan order and return their results."""
@@ -59,16 +79,16 @@ class CallbackScope:
 
     def __init__(self) -> None:
         """Create an empty callback scope."""
-        self._registrations: list[RegisteredCallback[object]] = []
+        self._registrations: list[_CallbackRegistration] = []
 
-    def register(
+    def register[ResultType](
         self,
-        function: Callable[[], _Result],
+        function: Callable[[], ResultType],
         *,
         priority: int = 0,
         phase: CallbackPhase = CallbackPhase.MAIN,
-        after: RegisteredCallback[object] | Iterable[RegisteredCallback[object]] | None = None,
-    ) -> RegisteredCallback[_Result]:
+        after: _CallbackRegistration | Iterable[_CallbackRegistration] | None = None,
+    ) -> RegisteredCallback[ResultType]:
         """Register a callback directly and return its dependency handle."""
         if not callable(function):
             raise TypeError('callback must be callable')
@@ -76,33 +96,32 @@ class CallbackScope:
             raise TypeError('priority must be an integer')
         if not isinstance(phase, CallbackPhase):
             raise TypeError('phase must be a CallbackPhase')
-        if any(registration.function is function for registration in self._registrations):
-            raise ValueError('callback is already registered in this scope')
 
         registration = RegisteredCallback(function, priority, phase, self)
         registration._dependencies.extend(_dependency_items(after))
         self._registrations.append(registration)
         return registration
 
-    def callback(
+    def callback[ResultType](
         self,
         *,
         priority: int = 0,
         phase: CallbackPhase = CallbackPhase.MAIN,
-        after: RegisteredCallback[object] | Iterable[RegisteredCallback[object]] | None = None,
-    ) -> Callable[[Callable[[], _Result]], RegisteredCallback[_Result]]:
-        """Return a decorator that registers its callback in this scope."""
+        after: _CallbackRegistration | Iterable[_CallbackRegistration] | None = None,
+    ) -> Callable[[Callable[[], ResultType]], RegisteredCallback[ResultType]]:
+        """Return a decorator that replaces a function with its callable registration handle."""
+        dependencies = _dependency_items(after)
 
-        def decorate(function: Callable[[], _Result]) -> RegisteredCallback[_Result]:
-            return self.register(function, priority=priority, phase=phase, after=after)
+        def decorate(function: Callable[[], ResultType]) -> RegisteredCallback[ResultType]:
+            return self.register(function, priority=priority, phase=phase, after=dependencies)
 
         return decorate
 
     def add_dependency(
         self,
-        callback: RegisteredCallback[object],
+        callback: _CallbackRegistration,
         *,
-        after: RegisteredCallback[object] | Iterable[RegisteredCallback[object]],
+        after: _CallbackRegistration | Iterable[_CallbackRegistration],
     ) -> None:
         """Add dependencies after registration, including forward references."""
         if not self._contains(callback):
@@ -124,10 +143,10 @@ class CallbackScope:
 
     def _validated_dependencies(
         self,
-    ) -> dict[RegisteredCallback[object], tuple[RegisteredCallback[object], ...]]:
-        dependencies: dict[RegisteredCallback[object], tuple[RegisteredCallback[object], ...]] = {}
+    ) -> dict[_CallbackRegistration, tuple[_CallbackRegistration, ...]]:
+        dependencies: dict[_CallbackRegistration, tuple[_CallbackRegistration, ...]] = {}
         for registration in self._registrations:
-            resolved: list[RegisteredCallback[object]] = []
+            resolved: list[_CallbackRegistration] = []
             for dependency in registration.dependencies:
                 if not isinstance(dependency, RegisteredCallback):
                     raise CallbackGraphError(
@@ -153,16 +172,16 @@ class CallbackScope:
     def _schedule_phase(
         self,
         phase: CallbackPhase,
-        dependencies: dict[RegisteredCallback[object], tuple[RegisteredCallback[object], ...]],
-        registration_order: dict[RegisteredCallback[object], int],
-    ) -> tuple[RegisteredCallback[object], ...]:
+        dependencies: dict[_CallbackRegistration, tuple[_CallbackRegistration, ...]],
+        registration_order: dict[_CallbackRegistration, int],
+    ) -> tuple[_CallbackRegistration, ...]:
         phase_callbacks = [callback for callback in self._registrations if callback.phase is phase]
         phase_set = set(phase_callbacks)
         remaining = {
             callback: sum(dependency in phase_set for dependency in dependencies[callback])
             for callback in phase_callbacks
         }
-        dependents: dict[RegisteredCallback[object], list[RegisteredCallback[object]]] = {
+        dependents: dict[_CallbackRegistration, list[_CallbackRegistration]] = {
             callback: [] for callback in phase_callbacks
         }
         for callback in phase_callbacks:
@@ -170,12 +189,12 @@ class CallbackScope:
                 if dependency in phase_set:
                     dependents[dependency].append(callback)
 
-        ready: list[tuple[int, int, RegisteredCallback[object]]] = []
+        ready: list[tuple[int, int, _CallbackRegistration]] = []
         for callback in phase_callbacks:
             if remaining[callback] == 0:
                 heappush(ready, (-callback.priority, registration_order[callback], callback))
 
-        ordered: list[RegisteredCallback[object]] = []
+        ordered: list[_CallbackRegistration] = []
         while ready:
             _, _, callback = heappop(ready)
             ordered.append(callback)
@@ -191,15 +210,28 @@ class CallbackScope:
             raise CallbackGraphError(f'circular callback dependency detected in {phase.name} phase')
         return tuple(ordered)
 
-    def _contains(self, callback: RegisteredCallback[object]) -> bool:
+    def _contains(self, callback: _CallbackRegistration) -> bool:
         return any(registration is callback for registration in self._registrations)
 
 
-def _dependency_items(after: object) -> tuple[object, ...]:
+def _dependency_items(after: object) -> tuple[_CallbackRegistration, ...]:
     if after is None:
         return ()
     if isinstance(after, RegisteredCallback):
         return (after,)
-    if isinstance(after, Iterable):
-        return tuple(after)
-    return (after,)
+    if isinstance(after, (str, bytes, bytearray)):
+        raise TypeError('after must be a registration handle or an iterable of handles')
+
+    if not isinstance(after, Iterable):
+        raise TypeError(
+            'after must be a registration handle or an iterable of registration handles'
+        )
+    items = tuple(after)
+
+    for index, item in enumerate(items):
+        if not isinstance(item, RegisteredCallback):
+            raise TypeError(
+                'after must contain only registration handles; '
+                f'item {index} has type {type(item).__name__}'
+            )
+    return items
