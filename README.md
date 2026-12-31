@@ -14,10 +14,12 @@ behavior is to be prototyped in Python before considering native optimization.
 
 This repository implements only a small, hardware-independent Python callback
 scheduling core. There is no CARLA client, simulator connection, native binding,
-controller, or proposal buffer. The scheduler supports validated sequential and
-thread-pool parallel callback plans. It is not a drop-in replacement for CARLA's
-Python API, and no performance improvements are claimed. Development and tests
-do not require a CARLA server.
+controller, or proposal buffer. A single `CallbackPlan` represents the
+validated dependency graph and executes it in parallel by default with a
+runtime worker-count override. `max_workers=1` provides serialized execution
+through the same API. It is not a drop-in replacement for CARLA's Python API,
+and no performance improvements are claimed. Development and tests do not
+require a CARLA server.
 
 ## Development
 
@@ -44,3 +46,6 @@ implemented API, an example, and explicitly deferred features.
 These are future goals, not implemented features. See the
 [project plan](docs/planning/project-plan.md) and
 [controller proposal decision](docs/adr/0001-controller-proposals.md).
+Parallel callback execution is governed by
+[ADR-0002](docs/adr/0002-parallel-callback-execution.md) and its unified
+public API revision in [ADR-0003](docs/adr/0003-unified-callback-plan-api.md).

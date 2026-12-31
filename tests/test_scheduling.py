@@ -18,7 +18,7 @@ def test_registration_and_execution() -> None:
         return 'result'
 
     assert first() == 'result'
-    assert scope.build_schedule().execute() == ('result',)
+    assert scope.build_schedule().execute(max_workers=1) == ('result',)
     assert calls == ['first', 'first']
 
 
@@ -29,7 +29,7 @@ def test_higher_priority_runs_before_lower_priority() -> None:
     scope.register(lambda: calls.append('high'), priority=7)
     scope.register(lambda: calls.append('default'))
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert calls == ['high', 'default', 'low']
 
@@ -46,7 +46,7 @@ def test_same_function_can_be_registered_more_than_once() -> None:
     scope.add_dependency(second, after=first)
 
     plan = scope.build_schedule()
-    plan.execute()
+    plan.execute(max_workers=1)
 
     assert first is not second
     assert plan.callbacks == (first, second)
@@ -63,7 +63,7 @@ def test_same_function_registrations_keep_independent_options() -> None:
     first = scope.register(callback, priority=-5, phase=CallbackPhase.FIRST)
     second = scope.register(callback, priority=8, phase=CallbackPhase.MAIN)
     plan = scope.build_schedule()
-    plan.execute()
+    plan.execute(max_workers=1)
 
     assert plan.callbacks == (first, second)
     assert first.priority == -5
@@ -87,7 +87,7 @@ def test_bound_methods_from_different_instances_are_independent() -> None:
     scope.add_dependency(second, after=first)
 
     plan = scope.build_schedule()
-    plan.execute()
+    plan.execute(max_workers=1)
 
     assert first is not second
     assert plan.callbacks == (first, second)
@@ -100,7 +100,7 @@ def test_equal_priority_order_is_not_part_of_contract() -> None:
     scope.register(lambda: calls.append('one'), priority=4)
     scope.register(lambda: calls.append('two'), priority=4)
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert sorted(calls) == ['one', 'two']
 
@@ -112,7 +112,7 @@ def test_phase_barriers_precede_priority() -> None:
     scope.register(lambda: calls.append('main'), priority=100, phase=CallbackPhase.MAIN)
     scope.register(lambda: calls.append('first'), priority=-100, phase=CallbackPhase.FIRST)
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert calls == ['first', 'main', 'last']
 
@@ -123,7 +123,7 @@ def test_single_dependency_precedes_dependent_despite_priority() -> None:
     prerequisite = scope.register(lambda: calls.append('prerequisite'), priority=-10)
     scope.register(lambda: calls.append('dependent'), priority=10, after=prerequisite)
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert calls == ['prerequisite', 'dependent']
 
@@ -135,7 +135,7 @@ def test_priority_only_applies_to_currently_ready_callbacks() -> None:
     scope.register(lambda: calls.append('independent'), priority=0)
     scope.register(lambda: calls.append('dependent'), priority=10, after=prerequisite)
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert calls == ['independent', 'prerequisite', 'dependent']
 
@@ -147,7 +147,7 @@ def test_multiple_dependencies_complete_before_dependent() -> None:
     second = scope.register(lambda: calls.append('second'))
     scope.register(lambda: calls.append('dependent'), after=[first, second])
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(max_workers=1)
 
     assert calls.index('first') < calls.index('dependent')
     assert calls.index('second') < calls.index('dependent')
@@ -225,11 +225,11 @@ def test_scopes_have_independent_scheduling_state() -> None:
     first_scope.register(lambda: first_calls.append('first'))
     second_scope.register(lambda: second_calls.append('second'))
 
-    first_scope.build_schedule().execute()
+    first_scope.build_schedule().execute(max_workers=1)
 
     assert first_calls == ['first']
     assert second_calls == []
-    second_scope.build_schedule().execute()
+    second_scope.build_schedule().execute(max_workers=1)
     assert second_calls == ['second']
 
 
@@ -242,7 +242,7 @@ def test_callback_exceptions_propagate() -> None:
     scope.register(fail)
 
     with pytest.raises(RuntimeError, match='callback failed'):
-        scope.build_schedule().execute()
+        scope.build_schedule().execute(max_workers=1)
 
 
 def test_existing_plan_preserves_order_after_graph_changes() -> None:
@@ -256,9 +256,9 @@ def test_existing_plan_preserves_order_after_graph_changes() -> None:
     scope.add_dependency(second, after=first)
     updated_plan = scope.build_schedule()
 
-    original_plan.execute()
+    original_plan.execute(max_workers=1)
     assert calls == ['second', 'first']
 
     calls.clear()
-    updated_plan.execute()
+    updated_plan.execute(max_workers=1)
     assert calls == ['new', 'first', 'second']

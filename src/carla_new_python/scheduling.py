@@ -68,17 +68,6 @@ class RegisteredCallback[CallbackResult]:
 
 
 @dataclass(frozen=True)
-class CallbackPlan:
-    """An immutable sequential order, not a frozen dependency graph."""
-
-    callbacks: tuple[_CallbackRegistration, ...]
-
-    def execute(self) -> tuple[object, ...]:
-        """Execute callbacks in plan order and return their results."""
-        return tuple(callback() for callback in self.callbacks)
-
-
-@dataclass(frozen=True)
 class _CallbackGraphSnapshot:
     callbacks: tuple[_CallbackRegistration, ...]
     dependencies: tuple[tuple[int, ...], ...]
@@ -86,29 +75,25 @@ class _CallbackGraphSnapshot:
 
 
 @dataclass(frozen=True)
-class ParallelCallbackPlan:
+class CallbackPlan:
     """An immutable callback graph executed with a bounded worker pool."""
 
     _graph: _CallbackGraphSnapshot = field(repr=False)
-    max_workers: int = _DEFAULT_MAX_WORKERS
     _execution_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        """Validate the configured worker count."""
-        _validate_max_workers(self.max_workers)
 
     @property
     def callbacks(self) -> tuple[_CallbackRegistration, ...]:
         """Return callbacks in validated sequential-plan order."""
         return self._graph.callbacks
 
-    def execute(self) -> tuple[object, ...]:
+    def execute(self, *, max_workers: int = _DEFAULT_MAX_WORKERS) -> tuple[object, ...]:
         """Execute the graph synchronously and reject an overlapping run."""
+        _validate_max_workers(max_workers)
         if not self._execution_lock.acquire(blocking=False):
             raise RuntimeError('parallel callback plan is already executing')
 
         try:
-            return _execute_parallel_graph(self._graph, self.max_workers)
+            return _execute_parallel_graph(self._graph, max_workers)
         finally:
             self._execution_lock.release()
 
@@ -168,18 +153,8 @@ class CallbackScope:
         callback._dependencies.extend(_dependency_items(after))
 
     def build_schedule(self) -> CallbackPlan:
-        """Validate registrations and build a deterministic sequential plan."""
-        graph = self._validated_graph_snapshot()
-        return CallbackPlan(graph.callbacks)
-
-    def build_parallel_plan(
-        self,
-        *,
-        max_workers: int = _DEFAULT_MAX_WORKERS,
-    ) -> ParallelCallbackPlan:
-        """Validate registrations and build a reusable parallel execution plan."""
-        _validate_max_workers(max_workers)
-        return ParallelCallbackPlan(self._validated_graph_snapshot(), max_workers)
+        """Validate registrations and build a reusable callback plan."""
+        return CallbackPlan(self._validated_graph_snapshot())
 
     def _validated_graph_snapshot(self) -> _CallbackGraphSnapshot:
         registration_order = {

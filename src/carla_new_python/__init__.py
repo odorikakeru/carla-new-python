@@ -5,7 +5,6 @@ from .scheduling import (
     CallbackPhase,
     CallbackPlan,
     CallbackScope,
-    ParallelCallbackPlan,
     RegisteredCallback,
 )
 
@@ -14,6 +13,5 @@ __all__ = [
     'CallbackPhase',
     'CallbackPlan',
     'CallbackScope',
-    'ParallelCallbackPlan',
     'RegisteredCallback',
 ]
