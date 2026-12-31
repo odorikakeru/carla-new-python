@@ -16,10 +16,33 @@ This repository implements only a small, hardware-independent Python callback
 scheduling core. There is no CARLA client, simulator connection, native binding,
 controller, or proposal buffer. A single `CallbackPlan` represents the
 validated dependency graph and executes it in parallel by default with a
-runtime worker-count override. `max_workers=1` provides serialized execution
-through the same API. It is not a drop-in replacement for CARLA's Python API,
-and no performance improvements are claimed. Development and tests do not
-require a CARLA server.
+runtime worker-count override. Callbacks receive immutable caller-supplied
+`FrameData`, and the exact same frame object is used throughout one synchronous
+execution. `max_workers=1` provides serialized execution through the same
+API. It is not a drop-in replacement for CARLA's Python API, and no performance
+improvements are claimed. Development and tests do not require a CARLA server.
+
+Frame-aware callback execution is governed by
+[ADR-0004](docs/adr/0004-frame-aware-callback-execution.md). This intentionally
+breaks the prototype's previous zero-argument callback API.
+
+```python
+from carla_new_python import CallbackScope, FrameData
+
+scope = CallbackScope()
+
+
+@scope.callback()
+def observe(frame: FrameData) -> int:
+    return frame.frame_id
+
+
+plan = scope.build_schedule()
+results = plan.execute(FrameData(frame_id=120, timestamp=4.0))
+```
+
+Zero-argument callbacks are no longer adapted or invoked; callbacks must accept
+one `FrameData` argument.
 
 ## Development
 
