@@ -7,8 +7,9 @@ limiting what they **can** do.
 
 The project targets CPython 3.15 or newer, preferably free-threaded, and intends
 to bind directly to LibCarla C++ rather than wrap CARLA's existing Python API.
-The binding technology (nanobind or pybind11) remains undecided; a design
-investigation and Proposed ADR record the evidence and provisional preference.
+The project has selected nanobind for future native bindings; the
+[binding decision](docs/adr/0005-native-binding-library.md) records the
+evidence and remaining integration questions.
 Scheduling behavior is to be prototyped in Python before considering native
 optimization.
 

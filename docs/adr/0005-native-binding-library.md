@@ -1,6 +1,6 @@
-# ADR-0005: Selecting a Binding Library for the First Native Prototype
+# ADR-0005: Selecting Nanobind for Native Bindings
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-31
 
 ## Context
@@ -12,49 +12,51 @@ support. A synthetic Linux proof of concept built and passed ownership,
 callback, exception, import, GIL-state, and concurrent native-call checks with
 both on CPython 3.15.3 free-threaded.
 
-The evidence is sufficient to prefer one candidate for the next prototype, but
-not to establish LibCarla's ownership rules, platform support, or performance.
+The subsequent LibCarla-inspired stand-in exercised shared ownership,
+invalidation, native event handoff, and shutdown coordination without CARLA.
+These experiments do not establish LibCarla's ownership rules, platform
+support, or performance.
 
 ## Decision
 
-For the next **isolated native prototype**, prefer nanobind. Its explicit
-CMake `FREE_THREADED` build option and free-threading-aware supplemental locks
-fit the project's free-threaded-first target. This proposal does not accept a
-production binding choice, add a runtime dependency, or authorize changes to
-the scheduler.
+Use **nanobind** for the project's native C++/Python bindings, including
+future direct LibCarla integration. Its explicit CMake `FREE_THREADED` build
+option and free-threading-aware supplemental locks fit the project's
+free-threaded-first target.
 
-pybind11 remains viable. Its module-level `mod_gil_not_used()` opt-in also
-passed the free-threaded import and concurrency smoke tests. Revisit the
-preference after a LibCarla object-lifetime and callback prototype, Windows
-validation, and a packaging decision.
+This decision selects a binding library; it does not add a production
+dependency, implement native integration, or settle ownership, thread safety,
+callback lifecycle, packaging, or supported-platform behavior. Those require
+separate design and validation.
 
 ## Alternatives
 
-- **pybind11 for the first prototype:** technically supported and passed the
-  same Linux smoke tests. Not preferred because its opt-in is a safety promise
-  without the documented free-threading-specific lock helper that influenced
-  this proposal; ordinary C++ synchronization remains an option with either
-  library.
-- **Defer all preference until LibCarla integration:** avoids choosing from a
-  synthetic API, but loses the opportunity to make the next prototype
-  repeatable around one candidate. The preference remains explicitly
-  provisional.
+- **pybind11:** technically viable and passed the same Linux smoke tests. Its
+  free-threaded module opt-in is also a thread-safety promise; nanobind's
+  explicit build option and documented supplemental locks were preferred.
+  Ordinary C++ synchronization remains available with either library.
+- **Defer selection until LibCarla integration:** avoids choosing from a
+  synthetic API, but postpones a consistent basis for native development.
 
 ## Consequences
 
-The next experiment can focus on nanobind while keeping the Python-facing
-contract independent of the binding implementation. The choice must be
-reconsidered if real LibCarla ownership, callback behavior, platform builds,
-packaging, or measurements favor pybind11.
+Native development can target nanobind while keeping Python-facing contracts
+independent of binding implementation details. Nanobind does not make
+LibCarla thread-safe or define its object lifetimes. Windows, GIL-enabled
+builds, real LibCarla integration, wheel distribution, and performance have
+not been tested in these experiments.
 
-Neither library makes LibCarla thread-safe or defines its object lifetimes.
-Windows, GIL-enabled builds, wheel distribution, and performance were not
-tested. This Proposed ADR must not be treated as Accepted or as authorization
-to add either library to production dependencies.
+The shutdown experiment explores an admission-and-drain approach, but does
+not establish a production callback shutdown contract. A later materially
+different library choice requires a superseding ADR.
 
 ## Verification
 
 - Both candidates built against CPython 3.15.3 free-threaded headers and
   passed the same standalone synthetic API checks on Linux.
-- The next decision review requires LibCarla lifetime/callback evidence and a
-  Windows build; performance claims require reproducible measurements.
+- The [stand-in](../research/libcarla-standin.md) and
+  [callback shutdown investigation](../research/callback-shutdown.md) test
+  additional lifecycle scenarios on Linux, without CARLA.
+- Real LibCarla lifetime/callback evidence and Windows validation remain
+  necessary for integration; performance claims require reproducible
+  measurements.
