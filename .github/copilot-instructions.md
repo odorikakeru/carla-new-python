@@ -10,9 +10,14 @@
 ## Architectural authority
 
 - Read `docs/planning/project-plan.md` for project direction, scope, milestones, and unresolved decisions.
-- Read applicable records in `docs/adr/` before changing architecture. ADRs take precedence over illustrative examples or suggestions.
+- Read `docs/design/` for living specifications of implemented behavior and evolving design.
+- Read applicable records in `docs/adr/` before changing architecture. ADRs
+  preserve why significant, lasting decisions were made and take precedence
+  over illustrative examples or suggestions.
 - Do not silently settle open architectural questions. Identify assumptions and propose alternatives before implementing consequential changes.
-- Do not rewrite accepted decisions merely to simplify implementation. Propose a new or superseding ADR when necessary.
+- Do not rewrite accepted decisions merely to simplify implementation. Use a
+  new or superseding ADR for a materially changed architectural commitment,
+  not a routine refinement.
 
 ## Development boundaries
 
@@ -52,8 +57,10 @@
 
 ## Project tracking
 
-- Use GitHub Issues for bugs, enhancements, research, and technical debt.
-- Use ADRs in `docs/adr/` for accepted architectural decisions.
+- Use GitHub Issues for bugs, TODOs, enhancements, research, technical debt, and implementation work.
+- Use issues and pull requests to carry implementation across branches and reviews; one architectural decision may span multiple of them.
+- Use ADRs in `docs/adr/` for why significant, lasting architectural commitments were accepted.
+- Use living design specifications in `docs/design/` for current implemented behavior and evolving design details.
 - Keep `docs/planning/project-plan.md` focused on project direction and milestones.
 - Do not introduce speculative TODO comments for unapproved features.
 - Link PRs to relevant issues and ADRs when applicable.

@@ -1,5 +1,11 @@
 # Callback scheduling prototype
 
+This page is an example-oriented guide to the implemented API. The
+[callback runtime design](design/callback-runtime.md) is the living
+specification for current behavior, the [project plan](planning/project-plan.md) is the
+long-term roadmap, and the [ADRs](adr/README.md) record architectural reasons.
+GitHub Issues track bugs, TODOs, enhancements, research, and technical debt.
+
 The hardware-independent scheduling core registers frame callbacks in
 independent `CallbackScope` instances. Every callback accepts exactly one
 `FrameData` argument. A callback may be registered directly or with the
@@ -113,5 +119,7 @@ enabled, although CPU-bound speedup is not guaranteed. It does not provide
 asyncio, multiprocessing, cross-frame execution, controller proposal
 buffering, registration-level `max_concurrency`, global `INITIAL`/`FINAL`
 barriers, deadlines, frame dispatch queues, automatic ticking, frame skipping,
-or configurable failure policies. Those features, as well as CARLA state,
-controllers, proposal buffers, or native integration, remain deferred.
+backpressure, public cancellation, or configurable failure policies. It also
+does not provide runtime diagnostics. Those features, as well as CARLA state,
+controllers, proposal buffers, or native integration, remain deferred; their
+exact behavior is not settled by this guide.

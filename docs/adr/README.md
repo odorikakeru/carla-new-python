@@ -1,10 +1,27 @@
 # Architecture Decision Records
 
-ADRs record **why** we chose an architectural direction, not every implementation detail. Keep them short, specific, and useful to someone reviewing the code months later.
+ADRs record **why** we made a significant, lasting architectural commitment.
+Keep them short, specific, and useful to someone reviewing the code months
+later.
 
 ## When to write one
 
-Write an ADR when a decision establishes a lasting API contract, ownership boundary, concurrency guarantee, technology choice, or significant trade-off. Use GitHub Issues for bugs, TODOs, experiments, and uncommitted feature ideas; use the project plan for milestones. Avoid an ADR for routine implementation choices.
+Write an ADR when a decision establishes a lasting API contract, ownership
+boundary, concurrency guarantee, technology choice, or similarly significant
+trade-off. An ADR is not a feature, implementation ticket, or minor API
+refinement.
+
+One ADR may cover multiple GitHub Issues, branches, and pull requests, and its
+decision may be implemented incrementally. Use GitHub Issues for implementation
+work, bugs, TODOs, experiments, enhancements, research, and technical debt. Use
+the [project plan](../planning/project-plan.md) for long-term direction and
+milestones, and the [living design specifications](../design/callback-runtime.md)
+for current behavior and evolving design.
+
+For a routine refinement that keeps the accepted architectural commitment,
+update the relevant implementation and living design specification instead of
+adding an ADR. Use a new ADR when a later decision materially changes or
+supersedes an accepted commitment.
 
 ## File names and status
 
@@ -50,6 +67,8 @@ Copy the following structure, replacing the bracketed text. Keep **Context, Deci
 - Prefer short paragraphs and bullets; avoid repeating a point across sections.
 - Distinguish an **accepted rule** from an **open question**. An unresolved choice belongs in a Proposed ADR or a linked Issue, not disguised as a decision.
 - Link to a relevant Issue, PR, earlier ADR, or project-plan section when useful; do not duplicate their full contents.
+- Keep current, implemented behavior in a living design specification rather
+  than turning the ADR into a continuously updated manual.
 - Keep acceptance tests brief. Detailed test matrices belong in tests or an Issue.
 - Avoid mandatory decision-driver tables, extensive pros/cons matrices, owner lists, and separate roadmap sections unless the decision genuinely needs them.
 - Before marking Accepted, ensure the decision is specific enough to implement without guessing its key behavior.

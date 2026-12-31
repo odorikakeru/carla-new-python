@@ -1,11 +1,18 @@
 # CARLA Native Python Client: Project Planning Document
 
 **Status:** Official living project plan (design phase)  
-**Updated:** 2026-12-16  
+**Updated:** 2026-12-31<br>
 **Initial target:** CARLA 0.10.0 / LibCarla, CPython 3.15 (prefer free-threaded build)  
-**Architecture decisions:** [ADR-0001: Controller proposal publication and buffering](..\adr\0001-controller-proposals.md)
+**Current callback behavior:** [Callback runtime design](../design/callback-runtime.md)<br>
+**Architecture decisions:** [ADR index](../adr/README.md)
 
 > This document records decisions and distinguishes prototype commitments from later options. API snippets are design sketches, not implemented interfaces.
+
+This is the long-term roadmap, not an implementation tracker. Accepted ADRs
+explain significant, lasting architectural commitments; living design
+specifications describe current behavior and evolving design. GitHub Issues are
+the home for bugs, TODOs, enhancements, research, and technical debt, while
+pull requests carry the resulting implementation work.
 
 ## 1. Vision and design philosophy
 
@@ -71,7 +78,8 @@ Default `max_concurrency=1` serializes invocations of the **same registration** 
 
 ## 4. Controllers and proposals
 
-**Normative design record:** [ADR-0001](..\adr\0001-controller-proposals.md). The ADR governs the detailed prototype contract; this section is a summary.
+**Normative design record:** [ADR-0001](../adr/0001-controller-proposals.md).
+The ADR governs the detailed prototype contract; this section is a summary.
 
 - One **authoritative controller** per vehicle/control scope, with nonoverlapping invocations (effectively `max_concurrency=1`); multiple low-level proposer callbacks may contribute.
 - Each proposer belongs to **exactly one** controller and owns one logical proposal slot, backed by **two physical buffers**.
@@ -145,4 +153,7 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 
 ### Decision record index
 
-- **ADR-0001 (Accepted for prototype):** [Controller proposal publication and double-buffered synchronization](..\adr\0001-controller-proposals.md)
+- **ADR-0001 (Accepted for prototype):** [Controller proposal publication and double-buffered synchronization](../adr/0001-controller-proposals.md)
+- **ADR-0002 (Accepted):** [Parallel callback execution](../adr/0002-parallel-callback-execution.md)
+- **ADR-0003 (Accepted):** [Unified parallel-first callback plan API](../adr/0003-unified-callback-plan-api.md)
+- **ADR-0004 (Accepted for prototype):** [Frame-aware callback execution](../adr/0004-frame-aware-callback-execution.md)

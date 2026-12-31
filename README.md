@@ -57,8 +57,9 @@ python -m pytest
 These checks need no CARLA server, Unreal Engine, C++ compiler, or GPU. CI runs
 them on standard CPython 3.15.
 
-See the [callback scheduling prototype](docs/callback-scheduling.md) for the
-implemented API, an example, and explicitly deferred features.
+See the [callback scheduling guide](docs/callback-scheduling.md) for an
+example and the [callback runtime design](docs/design/callback-runtime.md) for
+the current behavior and explicitly deferred features.
 
 ## Roadmap
 
@@ -71,4 +72,6 @@ These are future goals, not implemented features. See the
 [controller proposal decision](docs/adr/0001-controller-proposals.md).
 Parallel callback execution is governed by
 [ADR-0002](docs/adr/0002-parallel-callback-execution.md) and its unified
-public API revision in [ADR-0003](docs/adr/0003-unified-callback-plan-api.md).
+public API revision in [ADR-0003](docs/adr/0003-unified-callback-plan-api.md);
+frame-aware execution is governed by
+[ADR-0004](docs/adr/0004-frame-aware-callback-execution.md).
