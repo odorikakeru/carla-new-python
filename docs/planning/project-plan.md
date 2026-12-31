@@ -91,11 +91,12 @@ Illustrative (not runnable) callback shapes:
 def steering(frame: FrameData) -> SteeringProposal | NoUpdateType:
     return NO_UPDATE if not frame.ready else SteeringProposal(angle=0.2)
 
-@vehicle.proposer(mode="advanced")
+
+@vehicle.proposer(mode='advanced')
 def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
     result = calculate_brake(frame)
     proposal.update(result)  # scheduler handles synchronized publication
-    log_result(result)        # can continue after publishing
+    log_result(result)  # can continue after publishing
 ```
 
 `NO_UPDATE` is a **sentinel**, not `None` or a falsy value. The concrete typing, decorator names, nonblocking API and publication-handle lifecycle need implementation decisions.

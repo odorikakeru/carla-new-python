@@ -11,7 +11,8 @@ function object.
 Higher signed integer priorities run first among callbacks that are ready;
 equal-priority ordering is unspecified. `FIRST`, `MAIN`, and `LAST` are
 scope-local barriers, and `after` declares one or more callbacks that must
-complete first. `scope.add_dependency(callback, after=...)` can add a dependency
+complete before the dependent callback begins execution.
+`scope.add_dependency(callback, after=...)` can add a dependency
 after registration when a callback handle is not available earlier.
 
 ```python
