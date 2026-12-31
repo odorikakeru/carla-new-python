@@ -76,7 +76,9 @@ type, one public plan builder, and one public execution method.
   order. Callback side effects do not become deterministic merely because
   results are ordered.
 - One plan can be executed repeatedly, with fresh scheduling state on each run.
-  Overlapping executions of the same plan are rejected with `RuntimeError`.
+  Overlapping executions are rejected for the same `CallbackPlan` instance
+  with `RuntimeError`. Separate plans containing the same registration are not
+  protected from overlap; per-registration `max_concurrency` is future work.
 - Worker threads are created for each execution and shut down after success,
   failure, or interruption.
 
@@ -89,8 +91,8 @@ when the failure is observed may therefore still occur. There is currently one
 failure policy and no exception aggregation.
 
 The scheduling API is hardware-independent and also works when the GIL is
-enabled, although CPU-bound speedup is not guaranteed. It does not provide asyncio,
-multiprocessing, cross-frame execution, controller proposal buffering,
-registration-level `max_concurrency`, global `INITIAL`/`FINAL` barriers,
-deadlines, or configurable failure policies. Those features, as well as CARLA
-or native integration, remain deferred.
+enabled, although CPU-bound speedup is not guaranteed. It does not provide
+asyncio, multiprocessing, cross-frame execution, controller proposal
+buffering, registration-level `max_concurrency`, global `INITIAL`/`FINAL`
+barriers, deadlines, or configurable failure policies. Those features, as well
+as CARLA or native integration, remain deferred.

@@ -1,3 +1,5 @@
+from concurrent.futures import ALL_COMPLETED, Future
+from concurrent.futures import wait as wait_for_futures
 from threading import Barrier, Event, Lock, Thread
 from threading import enumerate as enumerate_threads
 
@@ -231,6 +233,84 @@ def test_failure_stops_submissions_drains_workers_and_propagates() -> None:
     assert errors == [marker]
     assert not unsubmitted_started.is_set()
     assert not any(thread.name.startswith('carla-callback') for thread in enumerate_threads())
+
+
+def test_success_and_failure_in_one_completion_batch_fail_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scope = CallbackScope()
+    callbacks_started = Barrier(2)
+    blocker_started = Event()
+    release_blocker = Event()
+    blocker_finished = Event()
+    dependent_started = Event()
+    unsubmitted_started = Event()
+    draining_started = Event()
+    marker = RuntimeError('callback failed')
+
+    def fail() -> None:
+        callbacks_started.wait(_WAIT_TIMEOUT)
+        raise marker
+
+    def succeed() -> str:
+        callbacks_started.wait(_WAIT_TIMEOUT)
+        return 'success'
+
+    def blocker() -> None:
+        blocker_started.set()
+        assert release_blocker.wait(_WAIT_TIMEOUT)
+        blocker_finished.set()
+
+    def unsubmitted() -> None:
+        unsubmitted_started.set()
+
+    def dependent() -> None:
+        dependent_started.set()
+
+    failed_callback = scope.register(fail, priority=4)
+    successful_callback = scope.register(succeed, priority=3)
+    blocking_callback = scope.register(blocker, priority=2)
+    scope.register(unsubmitted, priority=1)
+    scope.register(dependent, priority=100, after=successful_callback)
+    plan = scope.build_schedule()
+    batch_indices = {
+        plan.callbacks.index(failed_callback),
+        plan.callbacks.index(successful_callback),
+    }
+    blocker_index = plan.callbacks.index(blocking_callback)
+    batch_observed = False
+
+    def controlled_wait(
+        futures: dict[Future[object], int],
+        *,
+        return_when: str = ALL_COMPLETED,
+    ) -> tuple[set[Future[object]], set[Future[object]]]:
+        nonlocal batch_observed
+        future_set = set(futures)
+        if not batch_observed:
+            batch_observed = True
+            batch = {future for future, index in futures.items() if index in batch_indices}
+            done, not_done = wait_for_futures(batch, return_when=ALL_COMPLETED)
+            _wait(blocker_started)
+            return done, not_done | (future_set - batch)
+
+        assert set(futures.values()) == {blocker_index}
+        draining_started.set()
+        assert not blocker_finished.is_set()
+        release_blocker.set()
+        return wait_for_futures(futures, return_when=return_when)
+
+    monkeypatch.setattr(scheduling, 'wait', controlled_wait)
+
+    with pytest.raises(RuntimeError, match='callback failed') as exc_info:
+        plan.execute(max_workers=3)
+
+    assert exc_info.value is marker
+    assert batch_observed
+    assert draining_started.is_set()
+    assert blocker_finished.is_set()
+    assert not dependent_started.is_set()
+    assert not unsubmitted_started.is_set()
 
 
 def test_plan_is_reusable_for_sequential_runs() -> None:
