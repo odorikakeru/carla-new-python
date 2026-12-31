@@ -20,7 +20,10 @@ The hardware-independent `ControllerRuntime` proposal core is defined by
 [`proposals.py`](../../src/carla_new_python/proposals.py); it is deliberately
 separate from plan and dispatcher execution. The project does not provide
 CARLA, native binding, or sensor functionality. Proposal behavior is covered
-by [`test_proposals.py`](../../tests/test_proposals.py).
+by [`test_proposals.py`](../../tests/test_proposals.py). Public frame
+orchestration is defined by
+[`orchestration.py`](../../src/carla_new_python/orchestration.py) and covered
+by [`test_frame_orchestration.py`](../../tests/test_frame_orchestration.py).
 
 ## Registration
 
@@ -103,6 +106,11 @@ completion order. A plan can be reused sequentially with fresh scheduling state.
 The same plan rejects an overlapping `execute()` call. Worker threads are shut
 down after success, callback failure, or scheduler interruption.
 
+`CallbackPlan.is_current_thread_worker()` identifies callbacks executing in
+that plan's executor. An owning composition can use this lifecycle query to
+reject shutdown from nested callback threads instead of attempting to join a
+worker that is waiting for that callback to return.
+
 The runtime works with an enabled GIL, but CPU-bound speedup is not guaranteed.
 Callback authors remain responsible for the thread safety of shared mutable
 state.
@@ -159,7 +167,8 @@ selected iterable's order. It is **not an atomic multi-scope broadcast**:
 earlier scopes may receive the frame while a later scope is blocked. If
 shutdown starts before that later admission, `FrameDispatcherClosed` wakes the
 blocked caller, and the already-accepted admissions remain queued for
-draining. Unknown names, duplicate selections, and an empty selection are
+draining. The exception exposes the delivery ID, failed scope, and receipts for
+every completed admission. Unknown names, duplicate selections, and an empty selection are
 validated before any admission.
 
 Passing no `scopes` selects every configured scope in mapping insertion order.
@@ -190,6 +199,29 @@ underlying synchronous plan API. Python worker threads are not forcibly
 terminated.
 
 ### Failures and diagnostics
+
+Every successful per-scope admission creates one `FrameDispatchReceipt`.
+`FrameDispatchSubmission` groups the receipts returned by one `submit()` call:
+
+- `delivery_id` is unique for that dispatcher call and is not a frame-ID alias;
+- each receipt contains the same caller-supplied `FrameData`, its scope name,
+  and the delivery ID;
+- `wait()`, `completed`, `succeeded`, `failed`, and `failure` expose the
+  delivery's own state; and
+- `result()` waits and either returns `None` or re-raises the attributable
+  `FrameDispatchFailure`.
+
+Receipts are independent of cumulative diagnostics. Repeated frame IDs remain
+valid and receive different delivery identities. The dispatcher retains a
+receipt only while its corresponding item is pending or active; callers own
+completed receipts. A completed submission is not retained in a dispatcher
+history, so receipt retention is bounded by the scope queues, active workers,
+and caller-held references.
+
+If a multi-scope submission closes partway through, the raised
+`FrameDispatcherClosed` contains the accepted receipt tuple and failed scope.
+Callers can wait for accepted work after catching the close. This preserves
+accepted work but does not claim that the unaccepted scopes received the frame.
 
 A callback or scheduler exception for one frame is captured as a
 `FrameDispatchFailure`. The scope worker remains available and continues with
@@ -269,6 +301,87 @@ of ADR-0001's open handle-lifetime and per-slot-version questions. There is no
 nonblocking update API, registration removal, cross-frame persistence,
 deadline, or forced cancellation.
 
+## Frame orchestration
+
+`FrameOrchestrator` composes a `FrameDispatcher` and one or more
+`ControllerRuntime` instances without exposing either subsystem's mutable
+internals. The orchestrator owns the supplied dispatcher and runtimes: it starts
+the dispatcher and one persistent FIFO worker per registered controller, closes
+admission on shutdown, and shuts down every owned component. Users must not
+independently start or shut down those owned instances.
+
+Each controller is registered with
+`register_controller(name, runtime, prerequisites=[...])`. Prerequisites are
+explicit dispatcher scope names. Dependencies are neither inferred from frame
+IDs nor expanded to a global all-scope barrier. One submitted orchestration
+delivery is enqueued on every controller worker, and that worker:
+
+1. waits for only its declared scope receipts;
+2. runs `ControllerRuntime.run_frame(frame)` exactly once if all those receipts
+   succeeded; or
+3. completes the controller receipt with an admission or prerequisite failure
+   without invoking the controller.
+
+`FrameOrchestrationDelivery` groups the admitted dispatcher receipts and one
+`ControllerExecutionReceipt` per controller. The controller receipt exposes its
+declared scope tuple and its own completion, result, and failure. Repeated
+frame IDs are separate orchestrator deliveries and cannot reuse a completed
+controller receipt.
+
+The configured `delivery_capacity` bounds how many orchestration deliveries
+remain owned by the runtime while any controller outcome is incomplete. A
+producer blocks before dispatch admission when that capacity is full.
+Consequently, controller workers have finite ordered queues without a
+dispatcher-side receipt history or an unbounded watcher thread per delivery.
+Concurrent `submit()` calls are serialized to preserve each controller's
+delivery order; different controller workers still run independently.
+
+No implicit global ordering is imposed on independent controller runtimes.
+Within one controller worker, accepted deliveries are FIFO. This also prevents
+a later frame from running first and being rejected by the controller
+runtime's frame freshness rule. `ControllerRuntime` continues to perform its
+own invocation serialization and proposer publication; the orchestrator never
+executes proposers directly.
+
+### Orchestration failures
+
+`FrameOrchestrationFailure` retains the controller name, delivery ID, frame,
+stage (`admission`, `prerequisite`, or `controller`), optional prerequisite
+scope, and original exception:
+
+- a prerequisite plan failure suppresses only dependent controllers;
+- a controller or proposer failure suppresses no unrelated controller;
+- later admitted deliveries remain eligible; and
+- no fallback controller result is produced.
+
+Controller receipts make these outcomes observable before shutdown. The
+orchestrator also retains failure records until shutdown and raises
+`FrameOrchestrationError` after all accepted work has drained. The group
+includes dispatcher failures and dependent controller failures explicitly.
+Shutdown does not reinterpret a dependent failure as successful work or remove
+the original dispatcher error.
+
+If shutdown interrupts a multi-scope dispatch admission, the orchestrator
+raises `FrameOrchestratorClosed` with the partial `FrameOrchestrationDelivery`.
+Accepted controllers whose own prerequisites were admitted may still run.
+Controllers requiring a missing scope complete with an admission failure.
+
+### Orchestration shutdown
+
+Shutdown linearizes new orchestrator admission as closed, then closes dispatcher
+admission and waits for accepted scope work. The coordinator then closes each
+controller worker, lets every queued delivery reach a terminal receipt, shuts
+down the owned runtimes, and releases its delivery-capacity references.
+Concurrent and repeated shutdown callers wait for and observe the same terminal
+state.
+
+Shutdown is rejected before state changes when invoked from an owned callback,
+controller worker, or dispatcher work thread. This includes `CallbackPlan`
+executor callbacks, proposer callbacks, and controller callbacks. Rejection
+avoids joining a thread that cannot return until the callback completes.
+The orchestrator remains drain-only: it never forcibly terminates a Python
+thread and has no cancellation or deadline policy.
+
 ## Current limitations and open design work
 
 The following are **not implemented**. They must not be inferred from the
@@ -290,6 +403,9 @@ current scheduling guarantees:
 - built-in callback timing, barrier-wait diagnostics, tracing, dropped-frame
   reporting, or profiler integration; and
 - CARLA sensor or actor views and native integration.
+- global `INITIAL`/`FINAL` barriers, dynamic prerequisite changes, frame
+  alignment, deadlines, fallback outputs, forced shutdown, and native ingress
+  for orchestration.
 
 The [project plan](../planning/project-plan.md) and relevant accepted
 [ADRs](../adr/README.md) retain architectural context, including

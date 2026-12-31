@@ -1,3 +1,5 @@
+import gc
+import weakref
 from threading import Barrier, Event, Lock, Thread, current_thread, enumerate
 
 import pytest
@@ -8,6 +10,7 @@ from carla_new_python import (
     FrameDispatcher,
     FrameDispatcherClosed,
     FrameDispatchError,
+    FrameDispatchFailure,
 )
 
 _WAIT_TIMEOUT = 5.0
@@ -344,6 +347,32 @@ def test_shutdown_leaves_no_dispatch_workers() -> None:
     assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
 
 
+def test_shutdown_is_rejected_from_plan_callback_thread() -> None:
+    errors: list[BaseException] = []
+    dispatcher: FrameDispatcher
+
+    def callback(_frame: FrameData) -> None:
+        try:
+            dispatcher.shutdown()
+        except BaseException as exception:
+            errors.append(exception)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    receipt = dispatcher.submit(_frame(1)).receipts[0]
+
+    assert receipt.wait(_WAIT_TIMEOUT)
+    dispatcher.shutdown()
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert 'own worker' in str(errors[0])
+
+
 def test_transient_join_interruption_retries_before_reporting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -531,3 +560,162 @@ def test_partial_startup_failure_joins_every_started_worker(
     dispatcher.shutdown()
     with pytest.raises(FrameDispatcherClosed):
         dispatcher.submit(_frame(1))
+
+
+def test_submission_receipts_attribute_scope_and_complete_after_execution() -> None:
+    callback_started = Event()
+    release_callback = Event()
+
+    def callback(_frame: FrameData) -> None:
+        callback_started.set()
+        assert release_callback.wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {'first': _plan(callback), 'second': _plan(lambda _frame: None)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    submission = dispatcher.submit(_frame(7), scopes=['first', 'second'])
+
+    assert submission.delivery_id == 1
+    first, second = submission.receipts
+    assert first.delivery_id == second.delivery_id == 1
+    assert first.scope == 'first'
+    assert second.scope == 'second'
+    assert first.frame is second.frame is submission.frame
+    _wait(callback_started)
+    assert not first.completed
+    assert second.wait(_WAIT_TIMEOUT)
+    release_callback.set()
+    assert first.wait(_WAIT_TIMEOUT)
+
+    dispatcher.shutdown()
+
+    first.result()
+    second.result()
+    assert first.succeeded and second.succeeded
+
+
+def test_receipt_exposes_attributed_scope_failure() -> None:
+    marker = LookupError('plan failed')
+
+    def callback(_frame: FrameData) -> None:
+        raise marker
+
+    dispatcher = FrameDispatcher(
+        {'broken': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    receipt = dispatcher.submit(_frame(4)).receipts[0]
+
+    assert receipt.wait(_WAIT_TIMEOUT)
+    assert receipt.failed
+    assert isinstance(receipt.failure, FrameDispatchFailure)
+    with pytest.raises(FrameDispatchFailure) as exc_info:
+        receipt.result()
+    assert exc_info.value is receipt.failure
+    assert exc_info.value.delivery_id == receipt.delivery_id
+    assert exc_info.value.original_exception is marker
+    with pytest.raises(ExceptionGroup):
+        dispatcher.shutdown()
+
+
+def test_partial_admission_exception_exposes_only_accepted_receipts() -> None:
+    blocked = Event()
+    release = Event()
+    first_accepted = Event()
+
+    def second_callback(_frame: FrameData) -> None:
+        blocked.set()
+        assert release.wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {
+            'first': _plan(lambda _frame: first_accepted.set()),
+            'second': _plan(second_callback),
+        },
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1), scopes=['second'])
+    _wait(blocked)
+    dispatcher.submit(_frame(2), scopes=['second'])
+    errors: list[FrameDispatcherClosed] = []
+
+    submitter = Thread(
+        target=lambda: _capture_dispatch_close(
+            dispatcher,
+            _frame(3),
+            ['first', 'second'],
+            errors,
+        )
+    )
+    submitter.start()
+    _wait(first_accepted)
+
+    shutdown = Thread(target=dispatcher.shutdown)
+    shutdown.start()
+    _join(submitter)
+
+    assert len(errors) == 1
+    assert errors[0].failed_scope == 'second'
+    assert [receipt.scope for receipt in errors[0].accepted_receipts] == ['first']
+    assert errors[0].accepted_receipts[0].delivery_id == errors[0].delivery_id
+    assert errors[0].accepted_receipts[0].frame.frame_id == 3
+    release.set()
+    _join(shutdown)
+    assert errors[0].accepted_receipts[0].wait(_WAIT_TIMEOUT)
+
+
+def test_repeated_frame_ids_have_distinct_receipt_delivery_identities() -> None:
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=2,
+        max_workers=1,
+    )
+    dispatcher.start()
+    frame = _frame(9)
+    first = dispatcher.submit(frame)
+    second = dispatcher.submit(frame)
+    dispatcher.shutdown()
+
+    assert first.frame is second.frame
+    assert first.frame.frame_id == second.frame.frame_id == 9
+    assert first.delivery_id != second.delivery_id
+    assert first.receipts[0].delivery_id == first.delivery_id
+    assert second.receipts[0].delivery_id == second.delivery_id
+
+
+def test_dispatcher_does_not_retain_completed_receipts() -> None:
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+    )
+    dispatcher.start()
+    submission = dispatcher.submit(_frame(1))
+    receipt = submission.receipts[0]
+    receipt_ref = weakref.ref(receipt)
+    assert receipt.wait(_WAIT_TIMEOUT)
+    del submission
+    del receipt
+    gc.collect()
+
+    dispatcher.shutdown()
+
+    assert receipt_ref() is None
+
+
+def _capture_dispatch_close(
+    dispatcher: FrameDispatcher,
+    frame: FrameData,
+    scopes: list[str],
+    errors: list[FrameDispatcherClosed],
+) -> None:
+    try:
+        dispatcher.submit(frame, scopes=scopes)
+    except FrameDispatcherClosed as exception:
+        errors.append(exception)
