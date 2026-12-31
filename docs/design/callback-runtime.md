@@ -170,7 +170,16 @@ exit after their queues are empty, so repeated `shutdown()` calls wait for or
 observe the completed drain without starting new threads. Calling `shutdown()`
 from a dispatcher worker raises immediately to avoid joining the current
 thread. If the shutdown caller receives an interruption while joining, the
-drain still completes before that interruption is re-raised.
+drain still completes before that interruption is re-raised. The join helper
+retries a transient interruption; persistent repeated interruptions can delay
+cleanup indefinitely because shutdown remains drain-only and does not forcibly
+terminate callbacks or workers.
+
+Worker startup follows the same cleanup boundary. If creating a worker fails
+partway through `start()`, every thread whose start was attempted is accounted
+for: threads that actually started are joined, threads that never started are
+ignored, and the dispatcher closes admission before the original startup error
+is reported.
 
 There is no forced shutdown or callback cancellation. A callback that never
 returns therefore prevents graceful drain from returning, as with the

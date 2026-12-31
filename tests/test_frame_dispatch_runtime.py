@@ -1,4 +1,4 @@
-from threading import Barrier, Event, Lock, Thread, enumerate
+from threading import Barrier, Event, Lock, Thread, current_thread, enumerate
 
 import pytest
 
@@ -342,3 +342,192 @@ def test_shutdown_leaves_no_dispatch_workers() -> None:
     dispatcher.shutdown()
 
     assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
+
+
+def test_transient_join_interruption_retries_before_reporting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    callback_started = Event()
+    callback_finished = Event()
+    release_callback = Event()
+    join_interrupted = Event()
+    shutdown_finished = Event()
+    marker = KeyboardInterrupt('join interrupted')
+    errors: list[BaseException] = []
+    original_join = Thread.join
+    interrupted = False
+
+    def callback(_frame: FrameData) -> None:
+        callback_started.set()
+        assert release_callback.wait(_WAIT_TIMEOUT)
+        callback_finished.set()
+
+    def interrupt_once(thread: Thread, timeout: float | None = None) -> None:
+        nonlocal interrupted
+        if thread.name.startswith('carla-frame-') and not interrupted:
+            interrupted = True
+            join_interrupted.set()
+            raise marker
+        original_join(thread, timeout)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    _wait(callback_started)
+    monkeypatch.setattr(Thread, 'join', interrupt_once)
+
+    def shutdown() -> None:
+        try:
+            dispatcher.shutdown()
+        except BaseException as exception:
+            errors.append(exception)
+        finally:
+            shutdown_finished.set()
+
+    shutdown_thread = Thread(target=shutdown)
+    shutdown_thread.start()
+    _wait(join_interrupted)
+    assert not shutdown_finished.is_set()
+
+    release_callback.set()
+    original_join(shutdown_thread, _WAIT_TIMEOUT)
+    assert not shutdown_thread.is_alive()
+
+    assert errors == [marker]
+    assert callback_finished.is_set()
+    assert dispatcher.diagnostics['scope'].completed == 1
+    assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
+
+
+def test_concurrent_shutdown_waiter_observes_completed_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    callback_started = Event()
+    callback_finished = Event()
+    release_callback = Event()
+    owner_joining = Event()
+    release_join = Event()
+    follower_waiting = Event()
+    owner_finished = Event()
+    follower_finished = Event()
+    owner_errors: list[BaseException] = []
+    follower_errors: list[BaseException] = []
+    original_join = Thread.join
+    owner_shutdown: Thread
+    follower_shutdown: Thread
+
+    def callback(_frame: FrameData) -> None:
+        callback_started.set()
+        assert release_callback.wait(_WAIT_TIMEOUT)
+        callback_finished.set()
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    _wait(callback_started)
+
+    def hold_owner_join(thread: Thread, timeout: float | None = None) -> None:
+        if thread.name.startswith('carla-frame-') and current_thread() is owner_shutdown:
+            owner_joining.set()
+            assert release_join.wait(_WAIT_TIMEOUT)
+        original_join(thread, timeout)
+
+    original_wait = dispatcher._condition.wait
+
+    def observe_follower_wait(timeout: float | None = None) -> bool:
+        if current_thread() is follower_shutdown:
+            follower_waiting.set()
+        return original_wait(timeout)
+
+    monkeypatch.setattr(Thread, 'join', hold_owner_join)
+    monkeypatch.setattr(dispatcher._condition, 'wait', observe_follower_wait)
+
+    def owner() -> None:
+        try:
+            dispatcher.shutdown()
+        except BaseException as exception:
+            owner_errors.append(exception)
+        finally:
+            owner_finished.set()
+
+    def follower() -> None:
+        try:
+            dispatcher.shutdown()
+        except BaseException as exception:
+            follower_errors.append(exception)
+        finally:
+            follower_finished.set()
+
+    owner_shutdown = Thread(target=owner)
+    follower_shutdown = Thread(target=follower)
+    owner_shutdown.start()
+    _wait(owner_joining)
+    follower_shutdown.start()
+    _wait(follower_waiting)
+    assert not owner_finished.is_set()
+    assert not follower_finished.is_set()
+
+    release_callback.set()
+    _wait(callback_finished)
+    release_join.set()
+    original_join(owner_shutdown, _WAIT_TIMEOUT)
+    original_join(follower_shutdown, _WAIT_TIMEOUT)
+
+    assert not owner_shutdown.is_alive()
+    assert not follower_shutdown.is_alive()
+    assert owner_errors == []
+    assert follower_errors == []
+    assert dispatcher.diagnostics['scope'].completed == 1
+
+
+def test_partial_startup_failure_joins_every_started_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = RuntimeError('second worker failed to start')
+    original_start = Thread.start
+    original_join = Thread.join
+    started: list[Thread] = []
+    joined: list[Thread] = []
+
+    def start_then_fail(thread: Thread) -> None:
+        original_start(thread)
+        if thread.name.startswith('carla-frame-'):
+            started.append(thread)
+            if len(started) == 2:
+                raise marker
+
+    def record_join(thread: Thread, timeout: float | None = None) -> None:
+        if thread.name.startswith('carla-frame-'):
+            joined.append(thread)
+        original_join(thread, timeout)
+
+    dispatcher = FrameDispatcher(
+        {
+            'first': _plan(lambda _frame: None),
+            'second': _plan(lambda _frame: None),
+        },
+        queue_capacity=1,
+        max_workers=1,
+    )
+    monkeypatch.setattr(Thread, 'start', start_then_fail)
+    monkeypatch.setattr(Thread, 'join', record_join)
+
+    with pytest.raises(RuntimeError, match='failed to start') as exc_info:
+        dispatcher.start()
+
+    assert exc_info.value.__cause__ is marker
+    assert len(started) == 2
+    assert joined == started
+    assert all(not thread.is_alive() for thread in started)
+    assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())
+    dispatcher.shutdown()
+    with pytest.raises(FrameDispatcherClosed):
+        dispatcher.submit(_frame(1))

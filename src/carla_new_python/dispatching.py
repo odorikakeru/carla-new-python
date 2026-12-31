@@ -134,7 +134,7 @@ class FrameDispatcher:
 
     def start(self) -> None:
         """Start one frame worker per scope."""
-        started: list[Thread] = []
+        attempted: list[Thread] = []
         startup_exception: BaseException | None = None
         with self._condition:
             if self._state is not _DispatcherState.NEW:
@@ -147,15 +147,15 @@ class FrameDispatcher:
                         args=(name, runtime),
                         name=f'carla-frame-{name}',
                     )
+                    attempted.append(thread)
                     thread.start()
-                    started.append(thread)
             except BaseException as exception:
                 self._state = _DispatcherState.CLOSING
-                self._threads = tuple(started)
+                self._threads = tuple(attempted)
                 self._condition.notify_all()
                 startup_exception = exception
             else:
-                self._threads = tuple(started)
+                self._threads = tuple(attempted)
                 self._state = _DispatcherState.RUNNING
                 self._condition.notify_all()
 
@@ -221,12 +221,17 @@ class FrameDispatcher:
     def _join_workers(self) -> BaseException | None:
         interruption: BaseException | None = None
         for thread in self._threads:
-            while thread.is_alive():
+            if thread.ident is None:
+                continue
+            needs_join = True
+            while needs_join or thread.is_alive():
                 try:
                     thread.join()
                 except BaseException as exception:
                     if interruption is None:
                         interruption = exception
+                else:
+                    needs_join = False
         with self._condition:
             self._state = _DispatcherState.CLOSED
             self._condition.notify_all()
