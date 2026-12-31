@@ -618,6 +618,57 @@ def test_enqueue_failure_after_acceptance_drains_and_preserves_original_error(
     assert failures[0] in shutdown_info.value.exceptions
 
 
+def test_dispatcher_admission_exception_releases_submission_accounting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = KeyboardInterrupt('dispatcher admission interrupted')
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+    )
+    orchestrator = FrameOrchestrator(dispatcher)
+    orchestrator.register_controller(
+        'controller',
+        ControllerRuntime(lambda _frame, _proposals: None),
+        prerequisites=['scope'],
+    )
+    orchestrator.start()
+
+    def fail_admission(*_args, **_kwargs):
+        raise marker
+
+    monkeypatch.setattr(dispatcher, 'submit', fail_admission)
+
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        orchestrator.submit(_frame(1))
+
+    assert exc_info.value is marker
+    assert orchestrator.pending_deliveries == 0
+    with orchestrator._condition:
+        assert orchestrator._active_submissions == 0
+
+    shutdown_finished = Event()
+    shutdown_errors: list[BaseException] = []
+
+    def shutdown() -> None:
+        try:
+            orchestrator.shutdown()
+        except BaseException as exception:
+            shutdown_errors.append(exception)
+        finally:
+            shutdown_finished.set()
+
+    shutdown_thread = Thread(target=shutdown)
+    shutdown_thread.start()
+    _wait(shutdown_finished)
+    _join(shutdown_thread)
+
+    assert shutdown_errors == []
+    assert orchestrator.pending_deliveries == 0
+    with orchestrator._condition:
+        assert orchestrator._active_submissions == 0
+
+
 def test_concurrent_shutdown_waiters_drain_active_controller_work() -> None:
     controller_started = Event()
     release_controller = Event()

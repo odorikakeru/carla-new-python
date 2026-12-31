@@ -370,21 +370,22 @@ class FrameOrchestrator:
             admission_failure: FrameDispatcherClosed | None = None
             try:
                 try:
-                    submission = self._dispatcher.submit(frame, scopes=self._all_prerequisites())
-                except FrameDispatcherClosed as exception:
-                    admission_failure = exception
-                    submission = FrameDispatchSubmission(
-                        exception.delivery_id,
-                        exception.frame,
-                        exception.accepted_receipts,
-                    )
-            except BaseException:
-                with self._condition:
-                    self._pending_deliveries -= 1
-                    self._condition.notify_all()
-                raise
-
-            try:
+                    try:
+                        submission = self._dispatcher.submit(
+                            frame, scopes=self._all_prerequisites()
+                        )
+                    except FrameDispatcherClosed as exception:
+                        admission_failure = exception
+                        submission = FrameDispatchSubmission(
+                            exception.delivery_id,
+                            exception.frame,
+                            exception.accepted_receipts,
+                        )
+                except BaseException:
+                    with self._condition:
+                        self._pending_deliveries -= 1
+                        self._condition.notify_all()
+                    raise
                 delivery = self._queue_delivery(submission, admission_failure)
             finally:
                 with self._condition:
