@@ -290,6 +290,11 @@ class ControllerRuntime[ControllerResult]:
             while self._active_invocation or any(slot.write_lease for slot in self._slots):
                 self._condition.wait()
 
+    def is_current_thread_worker(self) -> bool:
+        """Return whether the caller participates in an active invocation."""
+        with self._condition:
+            return current_thread() in self._active_threads
+
     def _run_proposer(
         self,
         registration: _Registration,
@@ -361,6 +366,7 @@ class ControllerRuntime[ControllerResult]:
     def _publish_generation(self, frame: FrameData, generation: int) -> ProposalSnapshot:
         with self._condition:
             self._swapping = True
+            self._condition.notify_all()
             try:
                 while any(slot.write_lease for slot in self._slots):
                     self._condition.wait()

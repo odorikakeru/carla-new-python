@@ -28,9 +28,12 @@ improvements are claimed. Development and tests do not require a CARLA server.
 lossless per-scope queues. Each scope processes frames in admission order while
 different scopes progress independently. `shutdown()` closes admission and
 drains accepted work, reporting background callback failures explicitly.
+Dispatch submissions expose per-scope completion receipts, including accepted
+receipts when multi-scope admission is interrupted.
 `ControllerRuntime` provides a separate double-buffered proposal core for one
-authoritative controller and its named proposers, without integrating
-controller orchestration into dispatcher workers.
+authoritative controller and its named proposers. `FrameOrchestrator` composes
+these runtimes through public contracts, triggering each controller only after
+its explicitly declared scope deliveries complete.
 
 Frame-aware callback execution is governed by
 [ADR-0004](docs/adr/0004-frame-aware-callback-execution.md). This intentionally
@@ -61,6 +64,29 @@ dispatcher.start()
 dispatcher.submit(FrameData(frame_id=121, timestamp=4.1))
 dispatcher.shutdown()
 ```
+
+For controller orchestration:
+
+```python
+from carla_new_python import ControllerRuntime, FrameOrchestrator
+
+controller = ControllerRuntime(lambda frame, proposals: proposals.get('value'))
+controller.register('value', lambda frame: frame.frame_id)
+controller_dispatcher = FrameDispatcher({'main': plan}, queue_capacity=32)
+orchestrator = FrameOrchestrator(controller_dispatcher)
+orchestrator.register_controller(
+    'control',
+    controller,
+    prerequisites=['main'],
+)
+orchestrator.start()
+delivery = orchestrator.submit(FrameData(frame_id=122, timestamp=4.2))
+delivery.controller_receipts['control'].result()
+orchestrator.shutdown()
+```
+
+The orchestrator owns the dispatcher and controller runtime in this composition;
+do not independently start or shut them down.
 
 Zero-argument callbacks are no longer adapted or invoked; callbacks must accept
 one `FrameData` argument.

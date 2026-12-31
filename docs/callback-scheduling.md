@@ -109,6 +109,34 @@ not kill the scope worker or prevent later accepted frames from running.
 `shutdown()` drains them all, then raises `FrameDispatchError`, an exception
 group containing each `FrameDispatchFailure` and its original cause.
 
+`submit()` returns a `FrameDispatchSubmission`. Its delivery ID distinguishes
+calls even when the frame ID repeats, and its `receipts` tuple has one
+`FrameDispatchReceipt` for each admitted scope:
+
+```python
+submission = dispatcher.submit(frame, scopes=['simulation'])
+receipt = submission.receipts[0]
+receipt.wait()
+receipt.result()  # raises the attributed FrameDispatchFailure on failure
+```
+
+If shutdown interrupts a later scope admission, catch `FrameDispatcherClosed`
+and inspect `accepted_receipts`. Those receipts belong only to scopes that
+actually accepted the frame; they continue to drain after the exception:
+
+```python
+from carla_new_python import FrameDispatcherClosed
+
+try:
+    dispatcher.submit(frame, scopes=['simulation', 'environment'])
+except FrameDispatcherClosed as closed:
+    for accepted in closed.accepted_receipts:
+        accepted.result()
+```
+
+Receipts are owned by the caller after completion. The dispatcher does not keep
+a cumulative receipt history.
+
 `FrameData` is frozen and slotted. The caller owns validation and reuse of its
 values; the scheduler does not keep the frame on the plan or registration.
 Plans can be reused sequentially with different frame objects.
@@ -205,6 +233,77 @@ work and drains in-flight callbacks; Python callbacks cannot be forcibly
 stopped. The core does not integrate with dispatcher worker internals, retain
 proposals across frames, or provide CARLA/native objects.
 
+## Orchestrate dispatched prerequisites and controllers
+
+`FrameOrchestrator` owns one `FrameDispatcher` and its registered
+`ControllerRuntime` instances. Register each controller with the dispatcher
+scope names it actually requires:
+
+```python
+from carla_new_python import (
+    CallbackScope,
+    ControllerRuntime,
+    FrameData,
+    FrameDispatcher,
+    FrameOrchestrator,
+)
+
+perception_scope = CallbackScope()
+simulation_scope = CallbackScope()
+perception_scope.register(lambda frame: print('perception', frame.frame_id))
+simulation_scope.register(lambda frame: print('simulation', frame.frame_id))
+
+dispatcher = FrameDispatcher(
+    {
+        'perception': perception_scope.build_schedule(),
+        'simulation': simulation_scope.build_schedule(),
+    },
+    queue_capacity=16,
+)
+
+vehicle_runtime = ControllerRuntime(lambda frame, proposals: frame.frame_id)
+vehicle_runtime.register('intent', lambda frame: frame.frame_id)
+
+orchestrator = FrameOrchestrator(dispatcher, delivery_capacity=32)
+orchestrator.register_controller(
+    'vehicle',
+    vehicle_runtime,
+    prerequisites=['perception', 'simulation'],
+)
+orchestrator.start()
+
+delivery = orchestrator.submit(FrameData(frame_id=120, timestamp=4.0))
+controller_result = delivery.controller_receipts['vehicle'].result()
+orchestrator.shutdown()
+```
+
+Each delivery has a dispatcher receipt mapping and a controller receipt mapping.
+The controller is triggered once, only after all of its declared scope receipts
+complete successfully. A controller with `prerequisites=['perception']` does
+not wait for the unrelated simulation scope. The orchestrator does not run
+proposer callbacks itself; `ControllerRuntime.run_frame()` retains that
+responsibility.
+
+A failed prerequisite creates a failed controller receipt and skips only the
+dependent runtime. A controller/proposer failure also remains on that
+controller receipt. Inspect `FrameOrchestrationFailure.stage` to distinguish
+`admission`, `prerequisite`, and `controller` failures. Later deliveries remain
+eligible, and no fallback controller output is invented.
+
+If dispatcher shutdown interrupts an orchestrated submission,
+`FrameOrchestratorClosed.delivery` exposes its partial delivery. Controllers
+whose own prerequisites were admitted may still run; controllers missing a
+required scope complete with an admission failure. The exception is evidence
+of partial admission, not an atomic-broadcast failure that discards accepted
+work.
+
+The orchestrator owns the dispatcher and every registered controller runtime.
+Do not call `start()` or `shutdown()` on those components independently after
+registering them. `orchestrator.shutdown()` first closes new admission, then
+drains dispatcher work, controller work, and owned runtimes. Repeated shutdown
+is safe. Shutdown from a callback owned by the dispatcher or controller runtime
+raises immediately to prevent a self-join deadlock.
+
 ## Breaking change
 
 The previous zero-argument callback form is no longer supported. The scheduler
@@ -226,6 +325,6 @@ They do not provide atomic multi-scope broadcast, asyncio, multiprocessing,
 registration-level `max_concurrency`, global
 `INITIAL`/`FINAL` barriers, deadlines, automatic ticking, frame skipping,
 overwrite policies, public cancellation, forced shutdown, or configurable
-failure policies. CARLA state, controller integration with dispatch,
-execution timing, and native integration also remain deferred. Their exact
-future behavior is not settled by this guide.
+failure policies. CARLA state, dynamic orchestration prerequisites, execution
+timing, and native integration also remain deferred. Their exact future
+behavior is not settled by this guide.

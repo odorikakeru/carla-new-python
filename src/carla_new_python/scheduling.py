@@ -7,10 +7,11 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from enum import IntEnum
 from heapq import heappop, heappush
-from threading import Lock
+from threading import Lock, local
 from typing import Protocol
 
 _DEFAULT_MAX_WORKERS = 4
+_execution_context = local()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,9 +107,13 @@ class CallbackPlan:
             raise RuntimeError('parallel callback plan is already executing')
 
         try:
-            return _execute_parallel_graph(self._graph, frame, max_workers)
+            return _execute_parallel_graph(self, frame, max_workers)
         finally:
             self._execution_lock.release()
+
+    def is_current_thread_worker(self) -> bool:
+        """Return whether the caller is executing a callback from this plan."""
+        return getattr(_execution_context, 'plan', None) is self
 
 
 class CallbackScope:
@@ -296,33 +301,35 @@ def _validate_max_workers(max_workers: int) -> None:
 
 
 def _execute_parallel_graph(
-    graph: _CallbackGraphSnapshot,
+    plan: CallbackPlan,
     frame: FrameData,
     max_workers: int,
 ) -> tuple[object, ...]:
+    graph = plan._graph
     results: list[object] = [None] * len(graph.callbacks)
     with ThreadPoolExecutor(
         max_workers=max_workers,
         thread_name_prefix='carla-callback',
     ) as executor:
         for phase in graph.phases:
-            _execute_phase(graph, frame, phase, results, executor, max_workers)
+            _execute_phase(plan, frame, phase, results, executor, max_workers)
     return tuple(results)
 
 
 def _execute_phase(
-    graph: _CallbackGraphSnapshot,
+    plan: CallbackPlan,
     frame: FrameData,
     phase: tuple[int, ...],
     results: list[object],
     executor: ThreadPoolExecutor,
     max_workers: int,
 ) -> None:
+    graph = plan._graph
     remaining, dependents, ready = _prepare_phase(graph, phase)
     active: dict[Future[object], int] = {}
     completed = 0
     while completed < len(phase):
-        _submit_ready(graph, frame, ready, active, executor, max_workers)
+        _submit_ready(plan, frame, ready, active, executor, max_workers)
         if not active:
             raise CallbackGraphError('callback graph could not make progress')
 
@@ -365,7 +372,7 @@ def _prepare_phase(
 
 
 def _submit_ready(
-    graph: _CallbackGraphSnapshot,
+    plan: CallbackPlan,
     frame: FrameData,
     ready: list[tuple[int, int]],
     active: dict[Future[object], int],
@@ -374,7 +381,23 @@ def _submit_ready(
 ) -> None:
     while ready and len(active) < max_workers:
         _, index = heappop(ready)
-        active[executor.submit(graph.callbacks[index], frame)] = index
+        active[executor.submit(_invoke_callback, plan, plan._graph.callbacks[index], frame)] = index
+
+
+def _invoke_callback(
+    plan: CallbackPlan,
+    callback: _CallbackRegistration,
+    frame: FrameData,
+) -> object:
+    previous = getattr(_execution_context, 'plan', None)
+    _execution_context.plan = plan
+    try:
+        return callback(frame)
+    finally:
+        if previous is None:
+            del _execution_context.plan
+        else:
+            _execution_context.plan = previous
 
 
 def _process_completed(

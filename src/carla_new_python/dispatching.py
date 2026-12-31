@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
-from threading import Condition, Thread, current_thread
+from threading import Condition, Event, Thread, current_thread
 from types import MappingProxyType
 
 from .scheduling import CallbackPlan, FrameData, _validate_max_workers
@@ -32,11 +32,14 @@ class FrameDispatchFailure(Exception):
         scope: str,
         frame: FrameData,
         original_exception: BaseException,
+        *,
+        delivery_id: int | None = None,
     ) -> None:
         """Describe a background plan execution failure."""
         super().__init__(f'frame {frame.frame_id} failed in scope {scope!r}')
         self.scope = scope
         self.frame = frame
+        self.delivery_id = delivery_id
         self.original_exception = original_exception
         self.__cause__ = original_exception
 
@@ -47,6 +50,82 @@ class FrameDispatchError(ExceptionGroup):
 
 class FrameDispatcherClosed(RuntimeError):
     """Raised when an admission cannot complete after shutdown begins."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        delivery_id: int,
+        frame: FrameData,
+        failed_scope: str,
+        accepted_receipts: tuple[FrameDispatchReceipt, ...],
+    ) -> None:
+        """Describe a closed submission and expose every completed admission."""
+        super().__init__(message)
+        self.delivery_id = delivery_id
+        self.frame = frame
+        self.failed_scope = failed_scope
+        self.accepted_receipts = accepted_receipts
+
+
+class FrameDispatchReceipt:
+    """A thread-safe completion receipt for one admitted scope delivery."""
+
+    def __init__(self, delivery_id: int, scope: str, frame: FrameData) -> None:
+        """Identify a scope delivery before its asynchronous completion."""
+        self.delivery_id = delivery_id
+        self.scope = scope
+        self.frame = frame
+        self._completed = Event()
+        self._failure: FrameDispatchFailure | None = None
+
+    @property
+    def completed(self) -> bool:
+        """Return whether scope execution has finished."""
+        return self._completed.is_set()
+
+    @property
+    def succeeded(self) -> bool:
+        """Return whether execution has completed successfully."""
+        return self.completed and self._failure is None
+
+    @property
+    def failed(self) -> bool:
+        """Return whether execution completed with a failure."""
+        return self.completed and self._failure is not None
+
+    @property
+    def failure(self) -> FrameDispatchFailure | None:
+        """Return the attributed failure after completion, if any."""
+        if not self.completed:
+            return None
+        return self._failure
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait for completion and return whether it finished."""
+        return self._completed.wait(timeout)
+
+    def result(self) -> None:
+        """Wait for completion and raise the delivery failure if one occurred."""
+        self._completed.wait()
+        if self._failure is not None:
+            raise self._failure
+
+    def _complete(self) -> None:
+        self._completed.set()
+
+    def _complete_with_failure(self, failure: FrameDispatchFailure) -> None:
+        self._failure = failure
+        self._completed.set()
+
+
+@dataclass(frozen=True, slots=True)
+class FrameDispatchSubmission:
+    """One frame delivery and the receipts admitted for it."""
+
+    delivery_id: int
+    frame: FrameData
+    receipts: tuple[FrameDispatchReceipt, ...]
 
 
 class _DispatcherState(Enum):
@@ -59,10 +138,16 @@ class _DispatcherState(Enum):
 @dataclass(slots=True)
 class _ScopeRuntime:
     plan: CallbackPlan
-    queue: deque[FrameData]
+    queue: deque[_DispatchedFrame]
     accepted: int = 0
     completed: int = 0
     failed: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _DispatchedFrame:
+    frame: FrameData
+    receipt: FrameDispatchReceipt
 
 
 class FrameDispatcher:
@@ -110,6 +195,12 @@ class FrameDispatcher:
         self._state = _DispatcherState.NEW
         self._threads: tuple[Thread, ...] = ()
         self._failures: list[FrameDispatchFailure] = []
+        self._next_delivery_id = 0
+
+    @property
+    def scope_names(self) -> tuple[str, ...]:
+        """Return configured scope names in mapping insertion order."""
+        return self._scope_names
 
     @property
     def diagnostics(self) -> Mapping[str, ScopeDispatchDiagnostics]:
@@ -173,11 +264,15 @@ class FrameDispatcher:
         frame: FrameData,
         *,
         scopes: Iterable[str] | None = None,
-    ) -> None:
+    ) -> FrameDispatchSubmission:
         """Admit one frame to selected scopes, blocking when a scope queue is full."""
         if not isinstance(frame, FrameData):
             raise TypeError('frame must be a FrameData instance')
         selected = self._selected_scopes(scopes)
+        accepted: list[FrameDispatchReceipt] = []
+        with self._condition:
+            self._next_delivery_id += 1
+            delivery_id = self._next_delivery_id
         for name in selected:
             runtime = self._scopes[name]
             with self._condition:
@@ -188,11 +283,18 @@ class FrameDispatcher:
                     self._condition.wait()
                 if self._state is not _DispatcherState.RUNNING:
                     raise FrameDispatcherClosed(
-                        f'frame dispatcher is not accepting frames for scope {name!r}'
+                        f'frame dispatcher is not accepting frames for scope {name!r}',
+                        delivery_id=delivery_id,
+                        frame=frame,
+                        failed_scope=name,
+                        accepted_receipts=tuple(accepted),
                     )
-                runtime.queue.append(frame)
+                receipt = FrameDispatchReceipt(delivery_id, name, frame)
+                runtime.queue.append(_DispatchedFrame(frame, receipt))
+                accepted.append(receipt)
                 runtime.accepted += 1
                 self._condition.notify_all()
+        return FrameDispatchSubmission(delivery_id, frame, tuple(accepted))
 
     def shutdown(self) -> None:
         """Stop admission, drain all accepted frames, and report background failures."""
@@ -200,10 +302,17 @@ class FrameDispatcher:
         interruption = self._join_workers() if owns_shutdown else None
         self._raise_shutdown_result(interruption)
 
-    def _begin_shutdown(self) -> bool:
+    def is_current_thread_worker(self) -> bool:
+        """Return whether the caller is executing this dispatcher's owned work."""
         with self._condition:
             if any(thread is current_thread() for thread in self._threads):
-                raise RuntimeError('frame dispatcher cannot shut down from its own worker')
+                return True
+        return any(runtime.plan.is_current_thread_worker() for runtime in self._scopes.values())
+
+    def _begin_shutdown(self) -> bool:
+        if self.is_current_thread_worker():
+            raise RuntimeError('frame dispatcher cannot shut down from its own worker')
+        with self._condition:
             if self._state in (_DispatcherState.NEW, _DispatcherState.CLOSED):
                 self._state = _DispatcherState.CLOSED
                 self._condition.notify_all()
@@ -280,16 +389,23 @@ class FrameDispatcher:
                     self._condition.wait()
                 if not runtime.queue:
                     return
-                frame = runtime.queue.popleft()
+                dispatched = runtime.queue.popleft()
                 self._condition.notify_all()
 
             try:
-                runtime.plan.execute(frame, max_workers=self._max_workers)
+                runtime.plan.execute(dispatched.frame, max_workers=self._max_workers)
             except BaseException as exception:
-                failure = FrameDispatchFailure(name, frame, exception)
+                failure = FrameDispatchFailure(
+                    name,
+                    dispatched.frame,
+                    exception,
+                    delivery_id=dispatched.receipt.delivery_id,
+                )
                 with self._condition:
                     runtime.failed += 1
                     self._failures.append(failure)
+                dispatched.receipt._complete_with_failure(failure)
             else:
                 with self._condition:
                     runtime.completed += 1
+                dispatched.receipt._complete()
