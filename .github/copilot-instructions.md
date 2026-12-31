@@ -49,3 +49,12 @@
 - Never create PRs without explicit instruction to do so.
   - When asked, assume the user wants a draft PR only, never finalize it without explicit approval.
   - Do not merge PRs, this *must* be done by the user.
+
+## Project tracking
+
+- Use GitHub Issues for bugs, enhancements, research, and technical debt.
+- Use ADRs in `docs/adr/` for accepted architectural decisions.
+- Keep `docs/planning/project-plan.md` focused on project direction and milestones.
+- Do not introduce speculative TODO comments for unapproved features.
+- Link PRs to relevant issues and ADRs when applicable.
+- Do not silently modify accepted ADRs; propose a superseding ADR for architectural changes.
