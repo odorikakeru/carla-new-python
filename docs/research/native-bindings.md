@@ -1,6 +1,6 @@
 # Native binding investigation: nanobind and pybind11
 
-**Status:** Design investigation; no binding is accepted
+**Status:** Design investigation; nanobind selected in ADR-0005
 **Date:** 2026-12-31
 **Scope:** Standalone synthetic C++ extension experiments; no CARLA or scheduler integration
 
@@ -12,16 +12,14 @@ after import, transferred ownership of a C++ object to Python, invoked a
 Python callback from C++, translated a native exception, and demonstrated four
 overlapping native calls from Python worker threads.
 
-The evidence supports **nanobind as the preferred binding for the next
-free-threaded native prototype**, but not as an accepted project-wide decision.
-Its CMake target has an explicit `FREE_THREADED` option and it documents
-free-threading-specific supplemental locks. pybind11 is also a viable
-candidate: its current documentation supports free-threaded CPython 3.14+ and
-its module opt-in compiled and ran successfully here. No performance
-comparison was made.
+The evidence supported choosing nanobind: its CMake target has an explicit
+`FREE_THREADED` option and it documents free-threading-specific supplemental
+locks. pybind11 is also viable: its current documentation supports
+free-threaded CPython 3.14+ and its module opt-in compiled and ran
+successfully here. No performance comparison was made.
 
-See [ADR-0005](../adr/0005-native-binding-library.md), which is Proposed, not
-Accepted. The LibCarla ownership and callback contracts remain open.
+See the accepted [ADR-0005](../adr/0005-native-binding-library.md). LibCarla
+ownership and callback contracts remain open.
 
 ## Upstream support checked
 
@@ -114,17 +112,16 @@ repository has a production Windows build.
 
 ## Recommendation and remaining questions
 
-Use nanobind for the next isolated native prototype, subject to reviewing this
-Proposed ADR. The reason is fit with the project's free-threaded-first goal:
-the build explicitly requests free-threading and the library exposes
-free-threading-aware supplemental locking. The experiment found no functional
-blocker in pybind11, so this is a development preference, not a claim that
-pybind11 is incompatible or slower.
+Nanobind is selected for native bindings by ADR-0005. The reason is fit with
+the project's free-threaded-first goal: the build explicitly requests
+free-threading and the library exposes free-threading-aware supplemental
+locking. The experiment found no functional blocker in pybind11; the choice
+is not a claim that pybind11 is incompatible or slower.
 
 The follow-up [LibCarla-inspired stand-in investigation](libcarla-standin.md)
 exercises synthetic ownership, event handoff, and teardown without CARLA.
 
-Before choosing a production binding or integrating LibCarla, establish:
+Before production LibCarla integration, establish:
 
 - Which LibCarla objects are owned, borrowed, shared, or invalidated on
   shutdown, and how those rules map to each binding's holders and return

@@ -29,6 +29,7 @@ cmake -S . -B build \
   -Dnanobind_DIR="$(python -m nanobind --cmake_dir)"
 cmake --build build --config Release
 PYTHONPATH=build python -m pytest -v verify_standin.py
+PYTHONPATH=build python -m pytest -v verify_shutdown.py
 ```
 
 In PowerShell, create and activate a virtual environment using the installed
@@ -41,6 +42,7 @@ cmake -S . -B build "-DPython_EXECUTABLE=$python" "-Dnanobind_DIR=$nanobind"
 cmake --build build --config Release
 $env:PYTHONPATH = (Resolve-Path build).Path
 python -m pytest -v verify_standin.py
+python -m pytest -v verify_shutdown.py
 ```
 
 The verifier requires a free-threaded build and checks that the GIL is
@@ -70,3 +72,15 @@ another extension may enable the GIL during import.
 
 The tests exercise the stand-in's contracts, not actual LibCarla behavior.
 They do not prove absence of all races or demonstrate CPU parallel speedup.
+
+## Callback shutdown experiment
+
+`shutdown.py` adds a separate caller-driven `DrainingDispatch` experiment. It
+closes admission before stopping the sensor, then waits for admitted callbacks.
+Calls to `stop()` from a callback are rejected to avoid waiting for that same
+callback. It does not own threads or forcibly cancel callbacks.
+
+Use the dispatcher exclusively for event delivery and stop the native sensor
+through the dispatcher; direct use of `Sensor.take()` or `Sensor.stop()` bypasses
+its accounting. See the [shutdown investigation](../../docs/research/callback-shutdown.md)
+for tested behavior, limitations, and alternatives.

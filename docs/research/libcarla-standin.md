@@ -64,6 +64,10 @@ admission/draining protocol, reentrancy rules, cancellation, and interpreter
 shutdown ordering before promising no callbacks after teardown. Explicit
 `stop` avoids relying on the blocking C++ destructor.
 
+A separate [callback shutdown investigation](callback-shutdown.md) explores
+an admission and drain boundary around this stand-in; it is not integrated
+with production scheduling.
+
 ## Recorded results and limits
 
 On Ubuntu 24.04 with GCC 13.3.0, CMake 4.1.2, nanobind 3.1.0 and CPython
@@ -87,5 +91,6 @@ unsubscribe and in-flight callback behavior, object invalidation, shared
 ownership and native library lifetimes against the target release. Design
 bounded admission, shutdown/draining, reentrancy, and exception handling for
 the real managed-dispatch boundary, then validate Linux and Windows builds
-with real LibCarla and free-threaded CPython. The existing nanobind preference
-remains provisional; ADR-0005 is still Proposed.
+with real LibCarla and free-threaded CPython. Nanobind is selected for native
+bindings in the accepted [ADR-0005](../adr/0005-native-binding-library.md);
+the lifecycle questions remain open.
