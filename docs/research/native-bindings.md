@@ -121,6 +121,9 @@ free-threading-aware supplemental locking. The experiment found no functional
 blocker in pybind11, so this is a development preference, not a claim that
 pybind11 is incompatible or slower.
 
+The follow-up [LibCarla-inspired stand-in investigation](libcarla-standin.md)
+exercises synthetic ownership, event handoff, and teardown without CARLA.
+
 Before choosing a production binding or integrating LibCarla, establish:
 
 - Which LibCarla objects are owned, borrowed, shared, or invalidated on
