@@ -150,6 +150,9 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 - [Free-threading package compatibility](https://py-free-threading.github.io/)
 - [nanobind free-threading](https://nanobind.readthedocs.io/en/latest/free_threaded.html)
 - [CARLA documentation](https://carla.readthedocs.io/)
+- [Native binding investigation](../research/native-bindings.md) — synthetic
+  free-threaded CPython 3.15 experiment; binding choice remains proposed, not
+  accepted.
 
 ### Decision record index
 
@@ -157,3 +160,4 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 - **ADR-0002 (Accepted):** [Parallel callback execution](../adr/0002-parallel-callback-execution.md)
 - **ADR-0003 (Accepted):** [Unified parallel-first callback plan API](../adr/0003-unified-callback-plan-api.md)
 - **ADR-0004 (Accepted for prototype):** [Frame-aware callback execution](../adr/0004-frame-aware-callback-execution.md)
+- **ADR-0005 (Proposed):** [Selecting a binding library for the first native prototype](../adr/0005-native-binding-library.md)
