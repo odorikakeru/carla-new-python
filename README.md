@@ -24,6 +24,10 @@ runtime worker-count override. Callbacks receive immutable caller-supplied
 execution. `max_workers=1` provides serialized execution through the same
 API. It is not a drop-in replacement for CARLA's Python API, and no performance
 improvements are claimed. Development and tests do not require a CARLA server.
+`FrameDispatcher` can route immutable `FrameData` values through bounded,
+lossless per-scope queues. Each scope processes frames in admission order while
+different scopes progress independently. `shutdown()` closes admission and
+drains accepted work, reporting background callback failures explicitly.
 
 Frame-aware callback execution is governed by
 [ADR-0004](docs/adr/0004-frame-aware-callback-execution.md). This intentionally
@@ -42,6 +46,17 @@ def observe(frame: FrameData) -> int:
 
 plan = scope.build_schedule()
 results = plan.execute(FrameData(frame_id=120, timestamp=4.0))
+```
+
+For cross-frame dispatch:
+
+```python
+from carla_new_python import FrameDispatcher
+
+dispatcher = FrameDispatcher({'main': plan}, queue_capacity=32, max_workers=4)
+dispatcher.start()
+dispatcher.submit(FrameData(frame_id=121, timestamp=4.1))
+dispatcher.shutdown()
 ```
 
 Zero-argument callbacks are no longer adapted or invoked; callbacks must accept
