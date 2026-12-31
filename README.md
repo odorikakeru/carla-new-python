@@ -16,10 +16,10 @@ optimization.
 ## Status and scope
 
 This repository implements only a small, hardware-independent Python callback
-scheduling core. There is no CARLA client, simulator connection, native binding,
-controller, or proposal buffer. A single `CallbackPlan` represents the
-validated dependency graph and executes it in parallel by default with a
-runtime worker-count override. Callbacks receive immutable caller-supplied
+scheduling and proposal-publication core. There is no CARLA client, simulator
+connection, native binding, or sensor integration. A single `CallbackPlan`
+represents the validated dependency graph and executes it in parallel by
+default with a runtime worker-count override. Callbacks receive immutable caller-supplied
 `FrameData`, and the exact same frame object is used throughout one synchronous
 execution. `max_workers=1` provides serialized execution through the same
 API. It is not a drop-in replacement for CARLA's Python API, and no performance
@@ -28,6 +28,9 @@ improvements are claimed. Development and tests do not require a CARLA server.
 lossless per-scope queues. Each scope processes frames in admission order while
 different scopes progress independently. `shutdown()` closes admission and
 drains accepted work, reporting background callback failures explicitly.
+`ControllerRuntime` provides a separate double-buffered proposal core for one
+authoritative controller and its named proposers, without integrating
+controller orchestration into dispatcher workers.
 
 Frame-aware callback execution is governed by
 [ADR-0004](docs/adr/0004-frame-aware-callback-execution.md). This intentionally
@@ -75,9 +78,10 @@ python -m pytest
 These checks need no CARLA server, Unreal Engine, C++ compiler, or GPU. CI runs
 them on standard CPython 3.15.
 
-See the [callback scheduling guide](docs/callback-scheduling.md) for an
-example and the [callback runtime design](docs/design/callback-runtime.md) for
-the current behavior and explicitly deferred features.
+See the [callback scheduling guide](docs/callback-scheduling.md) for examples
+of scheduling, dispatch, and proposal publication, and the
+[callback runtime design](docs/design/callback-runtime.md) for current
+behavior and explicitly deferred features.
 
 ## Roadmap
 

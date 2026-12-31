@@ -7,6 +7,15 @@ from .dispatching import (
     FrameDispatchFailure,
     ScopeDispatchDiagnostics,
 )
+from .proposals import (
+    NO_UPDATE,
+    ControllerRuntime,
+    NoUpdateType,
+    Proposal,
+    ProposalRuntimeClosed,
+    ProposalSnapshot,
+    StaleProposalError,
+)
 from .scheduling import (
     CallbackGraphError,
     CallbackPhase,
@@ -21,11 +30,18 @@ __all__ = [
     'CallbackPhase',
     'CallbackPlan',
     'CallbackScope',
+    'ControllerRuntime',
     'FrameDispatchError',
     'FrameDispatchFailure',
     'FrameDispatcher',
     'FrameDispatcherClosed',
     'FrameData',
+    'NO_UPDATE',
+    'NoUpdateType',
+    'Proposal',
+    'ProposalRuntimeClosed',
+    'ProposalSnapshot',
     'RegisteredCallback',
     'ScopeDispatchDiagnostics',
+    'StaleProposalError',
 ]
