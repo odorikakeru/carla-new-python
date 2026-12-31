@@ -16,8 +16,11 @@ The current runtime is defined by
 covered by [`test_scheduling.py`](../../tests/test_scheduling.py),
 [`test_parallel_scheduling.py`](../../tests/test_parallel_scheduling.py), and
 [`test_frame_dispatch_runtime.py`](../../tests/test_frame_dispatch_runtime.py).
-It does not provide CARLA, native binding, controller, sensor, or
-proposal-buffer functionality.
+The hardware-independent `ControllerRuntime` proposal core is defined by
+[`proposals.py`](../../src/carla_new_python/proposals.py); it is deliberately
+separate from plan and dispatcher execution. The project does not provide
+CARLA, native binding, or sensor functionality. Proposal behavior is covered
+by [`test_proposals.py`](../../tests/test_proposals.py).
 
 ## Registration
 
@@ -211,6 +214,61 @@ a silent background exception.
 Execution timing is deliberately omitted until it can be captured reliably and
 inexpensively.
 
+## Controller proposal publication
+
+Create one `ControllerRuntime` per controlled entity and supply its sole
+authoritative controller callable. Register uniquely named simple proposers
+with `register(name, callback)` or advanced proposers with
+`register(name, callback, mode='advanced')`. Every call to `run_frame(frame)`
+starts the registered proposers concurrently, coordinates their publication
+at one controller boundary, and invokes the controller with a
+`ProposalSnapshot`. This is direct hardware-independent orchestration; it does
+not alter `CallbackPlan` or `FrameDispatcher`.
+
+- Simple callbacks return a payload or the unique `NO_UPDATE` sentinel.
+  Returning `None` publishes a present `None` payload. `NO_UPDATE` leaves no
+  value for that invocation.
+- Advanced callbacks accept `(frame, proposal)`, call `proposal.update(value)`,
+  and return `None`. The handle is valid only until its callback returns.
+  Multiple updates before the publication boundary replace that slot's value;
+  updates after the boundary are rejected as stale. To skip, do not call
+  `update`; `NO_UPDATE` is only valid as a simple callback's return value.
+- Each named slot has two buffers and at most one active write lease. One
+  controller-level condition gates all leases and the atomic role flip.
+  Proposer computation and controller execution happen outside that condition.
+- A snapshot is an immutable mapping proxy, ordered by registration order and
+  containing only values published for that invocation. Values are references;
+  writable aliases held by user code are not made immutable by the snapshot.
+- Controller invocations for one runtime serialize. Different runtimes have
+  independent conditions and can progress concurrently. Lower frame IDs are
+  rejected; repeated frame IDs are allowed but receive distinct internal
+  generations.
+- Registration is allowed while idle and rejected during an invocation; there
+  is no removal or mutation of the registered set during active work.
+- A proposer exception does not suppress successful proposals: the controller
+  still receives the snapshot, then the original proposer exception is raised.
+  A sole failure is re-raised unchanged; multiple callback, controller, startup,
+  or cleanup failures are preserved in a `BaseExceptionGroup`.
+- If starting any proposer thread fails, the controller is not invoked. Every
+  attempted thread is tracked before `start()`; started threads are drained,
+  never-started threads are skipped, and runtime lifecycle state is cleared
+  before the startup exception is reported. Frame freshness is recorded at
+  admission, so a failed startup still rejects any subsequently submitted
+  lower frame ID; retrying the same frame ID is allowed.
+- `shutdown()` closes admission to new registrations and `run_frame()` calls,
+  then waits for work accepted before shutdown. Those invocations retain
+  publication rights until their coordinated snapshot and controller callback
+  finish. Shutdown is drain-only; it cannot forcibly stop Python threads.
+  Repeated shutdown is safe, and calling it from the runtime's own
+  callback/controller raises `RuntimeError`.
+
+The exact public naming/type protocol is provisional. The prototype chooses
+callback-scoped handles, last-update-wins before the boundary, stale rejection
+after the boundary, and repeated frame IDs as the smallest workable resolution
+of ADR-0001's open handle-lifetime and per-slot-version questions. There is no
+nonblocking update API, registration removal, cross-frame persistence,
+deadline, or forced cancellation.
+
 ## Current limitations and open design work
 
 The following are **not implemented**. They must not be inferred from the
@@ -231,12 +289,12 @@ current scheduling guarantees:
   dependencies;
 - built-in callback timing, barrier-wait diagnostics, tracing, dropped-frame
   reporting, or profiler integration; and
-- controller proposal buffering, CARLA sensor or actor views, and native
-  integration.
+- CARLA sensor or actor views and native integration.
 
 The [project plan](../planning/project-plan.md) and relevant accepted
-[ADRs](../adr/README.md) retain candidate directions, including controller
-proposal synchronization and future deadline, queue, and concurrency concepts.
+[ADRs](../adr/README.md) retain architectural context, including
+controller-proposal synchronization, and candidate future deadline, queue, and
+concurrency concepts.
 Queue bounds are currently configured once per dispatcher. Different
 per-scope bounds, timed or cancellation-aware admission, automatic ticking,
 frame alignment, registration concurrency, and additional backpressure

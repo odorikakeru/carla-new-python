@@ -146,6 +146,65 @@ type, one public plan builder, and one public execution method.
 - Worker threads are created for each execution and shut down after success,
   failure, or interruption.
 
+## Publish controller proposals
+
+`ControllerRuntime` is a separate hardware-independent core. Give each
+controlled entity its own runtime and authoritative controller function.
+Simple proposers return a value or the explicit `NO_UPDATE` sentinel:
+
+```python
+from carla_new_python import (
+    ControllerRuntime,
+    FrameData,
+    NO_UPDATE,
+    Proposal,
+    ProposalSnapshot,
+)
+
+
+def control(frame: FrameData, proposals: ProposalSnapshot) -> object:
+    return proposals.get('steering')
+
+
+runtime = ControllerRuntime(control)
+runtime.register('steering', lambda frame: 0.2 if frame.frame_id % 2 else NO_UPDATE)
+result = runtime.run_frame(FrameData(frame_id=120, timestamp=4.0))
+runtime.shutdown()
+```
+
+For the explicitly selected advanced mode, the callback accepts a
+`Proposal[Value]` handle and returns `None`:
+
+```python
+def publish_braking(frame: FrameData, proposal: Proposal[float]) -> None:
+    proposal.update(0.0 if frame.frame_id % 2 else None)
+
+
+advanced_runtime = ControllerRuntime(control)
+advanced_runtime.register('braking', publish_braking, mode='advanced')
+advanced_runtime.run_frame(FrameData(frame_id=121, timestamp=4.1))
+advanced_runtime.shutdown()
+```
+
+The advanced handle belongs to one callback invocation and becomes invalid
+when it returns. It may publish repeatedly before the coordinated boundary;
+the latest value wins. To skip publication, do not call `update()`; `NO_UPDATE`
+is only a valid simple callback return and is rejected by `Proposal.update()`.
+A publication after the boundary is rejected as stale.
+No callback signature guessing is performed. Both paths share two buffers per
+named slot, with one controller-level condition protecting write leases and
+the generation swap. Proposer computation is outside the condition. The
+controller sees an immutable, registration-ordered mapping containing only
+proposals for its frame. `None` is a valid present payload; `NO_UPDATE` and a
+missing slot are distinct.
+
+The runtime serializes controller invocations for one entity, while different
+runtimes are independent. Proposer failures are raised after the controller
+has received any successful current-frame proposals. `shutdown()` rejects new
+work and drains in-flight callbacks; Python callbacks cannot be forcibly
+stopped. The core does not integrate with dispatcher worker internals, retain
+proposals across frames, or provide CARLA/native objects.
+
 ## Breaking change
 
 The previous zero-argument callback form is no longer supported. The scheduler
@@ -161,12 +220,12 @@ threads are never forcibly terminated. Side effects from work already running
 when the failure is observed may therefore still occur. There is currently one
 failure policy and no exception aggregation.
 
-The scheduling and dispatch APIs are hardware-independent and also work when
-the GIL is enabled, although CPU-bound speedup is not guaranteed. They do not
-provide atomic multi-scope broadcast, asyncio, multiprocessing, controller
-proposal buffering, registration-level `max_concurrency`, global
+The scheduling, dispatch, and proposal APIs are hardware-independent and also
+work when the GIL is enabled, although CPU-bound speedup is not guaranteed.
+They do not provide atomic multi-scope broadcast, asyncio, multiprocessing,
+registration-level `max_concurrency`, global
 `INITIAL`/`FINAL` barriers, deadlines, automatic ticking, frame skipping,
 overwrite policies, public cancellation, forced shutdown, or configurable
-failure policies. CARLA state, controllers, proposal buffers, execution
-timing, and native integration also remain deferred. Their exact future
-behavior is not settled by this guide.
+failure policies. CARLA state, controller integration with dispatch,
+execution timing, and native integration also remain deferred. Their exact
+future behavior is not settled by this guide.
