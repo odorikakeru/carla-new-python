@@ -14,9 +14,10 @@ behavior is to be prototyped in Python before considering native optimization.
 
 This repository implements only a small, hardware-independent Python callback
 scheduling core. There is no CARLA client, simulator connection, native binding,
-parallel executor, controller, or proposal buffer. It is not a drop-in
-replacement for CARLA's Python API, and no performance improvements are claimed.
-Development and tests do not require a CARLA server.
+controller, or proposal buffer. The scheduler supports validated sequential and
+thread-pool parallel callback plans. It is not a drop-in replacement for CARLA's
+Python API, and no performance improvements are claimed. Development and tests
+do not require a CARLA server.
 
 ## Development
 
