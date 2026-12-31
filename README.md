@@ -7,8 +7,11 @@ limiting what they **can** do.
 
 The project targets CPython 3.15 or newer, preferably free-threaded, and intends
 to bind directly to LibCarla C++ rather than wrap CARLA's existing Python API.
-The binding technology (nanobind or pybind11) remains undecided. Scheduling
-behavior is to be prototyped in Python before considering native optimization.
+The project has selected nanobind for future native bindings; the
+[binding decision](docs/adr/0005-native-binding-library.md) records the
+evidence and remaining integration questions.
+Scheduling behavior is to be prototyped in Python before considering native
+optimization.
 
 ## Status and scope
 
@@ -83,8 +86,8 @@ the current behavior and explicitly deferred features.
 3. Integrate and validate against CARLA when suitable hardware is available.
 
 These are future goals, not implemented features. See the
-[project plan](docs/planning/project-plan.md) and
-[controller proposal decision](docs/adr/0001-controller-proposals.md).
+[project plan](docs/planning/project-plan.md), [native binding investigation](docs/research/native-bindings.md),
+and [controller proposal decision](docs/adr/0001-controller-proposals.md).
 Parallel callback execution is governed by
 [ADR-0002](docs/adr/0002-parallel-callback-execution.md) and its unified
 public API revision in [ADR-0003](docs/adr/0003-unified-callback-plan-api.md);

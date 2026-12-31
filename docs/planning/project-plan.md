@@ -25,7 +25,7 @@ Motivation: experience with CARLA around 2018/Python 3.5 suggested Python-heavy 
 ## 2. Technology and runtime decisions
 
 - **Python 3.15:** Target the free-threaded build; do not assume JIT performance gains without measurement.
-- **Native layer:** LibCarla C++ bindings. Compare **nanobind versus pybind11** experimentally before selecting one. Investigate Windows/Linux builds, Python 3.15 wheels, thread safety and ownership.
+- **Native layer:** Direct LibCarla C++ bindings using **nanobind**, as selected in [ADR-0005](../adr/0005-native-binding-library.md). Investigate Windows/Linux builds, Python 3.15 wheels, thread safety and ownership.
 - **Scheduler:** Prototype in Python. Move measured bottlenecks to C/C++ only if justified; LibCarla already uses C++.
 - **Concurrency:** Normal `def` callbacks use a managed thread pool; `async def` callbacks run on asyncio and must offload CPU-intensive work; process execution is an optional later backend.
 - **Data:** Prefer frame-consistent immutable observations, contiguous native buffers and minimal copies; don't duplicate CARLA's authoritative state unnecessarily.
@@ -43,7 +43,7 @@ Motivation: experience with CARLA around 2018/Python 3.5 suggested Python-heavy 
 
 Default warning should clearly state that CPU-bound callbacks may not run in parallel, and point to `gil_policy="stop"` and `gil_policy="allow"`. No interactive prompt. Check actual GIL state at **scheduler initialization** and **worker-pool startup/reconfiguration**, and expose a readable `runtime.gil_enabled` property. No per-callback checks. Deferred/lazy imports can change the state after checks: discourage them in documentation; responsibility remains with developers. GIL-enabled operation normally reduces parallelism rather than automatically making execution incorrect. Features genuinely requiring GIL-free operation must fail clearly; inherently unsafe behavior must fail preemptively.
 
-Test exact CPython 3.15 free-threaded builds of NumPy, SciPy, OpenCV, Pydantic/pydantic-core, PyArrow, PyTorch, nanobind and pybind11. Import compatibility and thread safety are distinct tests.
+Test exact CPython 3.15 free-threaded builds of NumPy, SciPy, OpenCV, Pydantic/pydantic-core, PyArrow, PyTorch and nanobind. Import compatibility and thread safety are distinct tests.
 
 ## 3. Scheduler and callbacks
 
@@ -131,7 +131,7 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 
 ## 7. Proposed milestones
 
-1. Native LibCarla proof of concept on free-threaded Python 3.15; benchmark nanobind vs pybind11, bulk snapshots and official API overhead.
+1. Native LibCarla proof of concept using nanobind on free-threaded Python 3.15; benchmark representative binding calls, bulk snapshots and official API overhead.
 2. Python scheduler prototype: managed worker pool, asyncio integration, scoped registrations, bounded queues, priority/phase/DAG validation and concurrency controls.
 3. Implement **ADR-0001**: default/advanced proposer modes, `NO_UPDATE`, per-controller synchronized double-buffering, immutable filtered controller view and stale-result checks.
 4. Lifecycle and concurrency CI integration tests; benchmark callback throughput across cores and under many vehicles.
@@ -140,7 +140,7 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 
 ## 8. Open questions and future decisions
 
-- Exact LibCarla binding choice and native object ownership.
+- LibCarla object ownership, callback lifetimes and shutdown integration.
 - Scope hierarchy and explicit membership in global barriers.
 - DAG registration timing, callback failure propagation, cancellation and phase transitions.
 - Default pending-frame policy and cross-frame state/sensor alignment.
@@ -155,6 +155,11 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 - [Free-threading package compatibility](https://py-free-threading.github.io/)
 - [nanobind free-threading](https://nanobind.readthedocs.io/en/latest/free_threaded.html)
 - [CARLA documentation](https://carla.readthedocs.io/)
+- [Native binding investigation](../research/native-bindings.md) — synthetic
+  free-threaded CPython 3.15 comparison and the basis for ADR-0005.
+- [LibCarla-inspired stand-in](../research/libcarla-standin.md) and
+  [callback shutdown investigation](../research/callback-shutdown.md) —
+  synthetic lifecycle evidence, not production behavior.
 
 ### Decision record index
 
@@ -162,3 +167,4 @@ def brake(frame: FrameData, proposal: Proposal[BrakeProposal]) -> None:
 - **ADR-0002 (Accepted):** [Parallel callback execution](../adr/0002-parallel-callback-execution.md)
 - **ADR-0003 (Accepted):** [Unified parallel-first callback plan API](../adr/0003-unified-callback-plan-api.md)
 - **ADR-0004 (Accepted for prototype):** [Frame-aware callback execution](../adr/0004-frame-aware-callback-execution.md)
+- **ADR-0005 (Accepted):** [Selecting nanobind for native bindings](../adr/0005-native-binding-library.md)
