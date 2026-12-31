@@ -383,19 +383,27 @@ class ControllerRuntime[ControllerResult]:
             self._ensure_open()
             if self._latest_frame_id is not None and frame.frame_id < self._latest_frame_id:
                 raise StaleProposalError('controller frame is older than the latest invocation')
+            self._latest_frame_id = frame.frame_id
             self._active_invocation = True
             self._active_threads.add(current_thread())
             self._generation += 1
             return self._generation
 
     def _end_invocation(self) -> None:
+        invariant_error: RuntimeError | None = None
         with self._condition:
+            leased_slots = tuple(slot.name for slot in self._slots if slot.write_lease)
+            if leased_slots:
+                invariant_error = RuntimeError(
+                    f'controller invocation ended with active write leases: {leased_slots!r}'
+                )
+            elif self._swapping:
+                invariant_error = RuntimeError('controller invocation ended during a buffer swap')
             self._active_threads.discard(current_thread())
-            self._swapping = False
-            for slot in self._slots:
-                slot.write_lease = False
             self._active_invocation = False
             self._condition.notify_all()
+        if invariant_error is not None:
+            raise invariant_error
 
     def _ensure_open(self) -> None:
         if self._closed:

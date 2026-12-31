@@ -252,7 +252,9 @@ not alter `CallbackPlan` or `FrameDispatcher`.
 - If starting any proposer thread fails, the controller is not invoked. Every
   attempted thread is tracked before `start()`; started threads are drained,
   never-started threads are skipped, and runtime lifecycle state is cleared
-  before the startup exception is reported.
+  before the startup exception is reported. Frame freshness is recorded at
+  admission, so a failed startup still rejects any subsequently submitted
+  lower frame ID; retrying the same frame ID is allowed.
 - `shutdown()` closes admission to new registrations and `run_frame()` calls,
   then waits for work accepted before shutdown. Those invocations retain
   publication rights until their coordinated snapshot and controller callback

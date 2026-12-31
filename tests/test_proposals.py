@@ -378,7 +378,9 @@ def test_start_failure_before_thread_start_drains_and_resets(monkeypatch) -> Non
     assert not runtime._active_invocation
     assert runtime._active_threads == set()
     assert all(not slot.write_lease for slot in runtime._slots)
-    assert runtime.run_frame(_frame(1)) == {'first': 1, 'second': 2}
+    with pytest.raises(StaleProposalError):
+        runtime.run_frame(_frame(1))
+    assert runtime.run_frame(_frame(7)) == {'first': 1, 'second': 2}
 
 
 def test_start_failure_after_thread_start_drains_started_threads(monkeypatch) -> None:
@@ -441,7 +443,9 @@ def test_start_failure_after_thread_start_drains_started_threads(monkeypatch) ->
     assert not runtime._active_invocation
     assert runtime._active_threads == set()
     assert all(not slot.write_lease for slot in runtime._slots)
-    assert runtime.run_frame(_frame(1)) == {'first': 1, 'second': 2}
+    with pytest.raises(StaleProposalError):
+        runtime.run_frame(_frame(1))
+    assert runtime.run_frame(_frame(7)) == {'first': 1, 'second': 2}
 
 
 def test_shutdown_drains_accepted_publication_and_rejects_new_admissions() -> None:
@@ -526,3 +530,19 @@ def test_callback_controller_and_cleanup_failures_are_all_preserved(monkeypatch)
     assert not runtime._active_invocation
     assert runtime._active_threads == set()
     runtime.shutdown()
+
+
+def test_teardown_reports_but_does_not_clear_active_write_lease() -> None:
+    runtime = ControllerRuntime(lambda _frame, _proposals: None)
+    runtime.register('p', lambda _frame: NO_UPDATE)
+    generation = runtime._begin_invocation(_frame(1))
+    slot = runtime._slots[0]
+    slot.write_lease = True
+
+    with pytest.raises(RuntimeError, match='active write leases'):
+        runtime._end_invocation()
+
+    assert slot.write_lease
+    assert not runtime._active_invocation
+    slot.write_lease = False
+    assert generation == runtime._generation
