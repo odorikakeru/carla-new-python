@@ -59,6 +59,7 @@ Copy the following structure, replacing the bracketed text. Keep **Context, Deci
 - [ADR-0001: Controller Proposal Publication and Double-Buffered Synchronization](0001-controller-proposals.md) — Accepted for prototype; original format retained.
 - [ADR-0002: Parallel Callback Execution](0002-parallel-callback-execution.md) — Accepted; public API revised by ADR-0003.
 - [ADR-0003: Unified Parallel-First Callback Plan API](0003-unified-callback-plan-api.md) — Accepted; supersedes the public API portion of ADR-0002.
+- [ADR-0004: Frame-Aware Callback Execution](0004-frame-aware-callback-execution.md) — Accepted for prototype; callback API requires caller-supplied frame metadata.
 
 ## Influences
 

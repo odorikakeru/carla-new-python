@@ -6,9 +6,10 @@ from threading import enumerate as enumerate_threads
 import pytest
 
 import carla_new_python.scheduling as scheduling
-from carla_new_python import CallbackPhase, CallbackScope
+from carla_new_python import CallbackPhase, CallbackScope, FrameData
 
 _WAIT_TIMEOUT = 5.0
+FRAME = FrameData(frame_id=7, timestamp=1.5)
 
 
 def _wait(event: Event) -> None:
@@ -23,10 +24,10 @@ def _join(thread: Thread) -> None:
 def test_independent_callbacks_overlap() -> None:
     scope = CallbackScope()
     barrier = Barrier(2)
-    scope.register(lambda: barrier.wait(_WAIT_TIMEOUT))
-    scope.register(lambda: barrier.wait(_WAIT_TIMEOUT))
+    scope.register(lambda _frame: barrier.wait(_WAIT_TIMEOUT))
+    scope.register(lambda _frame: barrier.wait(_WAIT_TIMEOUT))
 
-    results = scope.build_schedule().execute(max_workers=2)
+    results = scope.build_schedule().execute(FRAME, max_workers=2)
 
     assert results == (0, 1) or results == (1, 0)
 
@@ -34,19 +35,19 @@ def test_independent_callbacks_overlap() -> None:
 def test_parallel_execution_is_the_default() -> None:
     scope = CallbackScope()
     barrier = Barrier(2)
-    scope.register(lambda: barrier.wait(_WAIT_TIMEOUT))
-    scope.register(lambda: barrier.wait(_WAIT_TIMEOUT))
+    scope.register(lambda _frame: barrier.wait(_WAIT_TIMEOUT))
+    scope.register(lambda _frame: barrier.wait(_WAIT_TIMEOUT))
 
-    scope.build_schedule().execute()
+    scope.build_schedule().execute(FRAME)
 
 
 def test_single_worker_serializes_callbacks_through_the_unified_api() -> None:
     scope = CallbackScope()
     calls: list[str] = []
-    scope.register(lambda: calls.append('high'), priority=10)
-    scope.register(lambda: calls.append('low'), priority=-10)
+    scope.register(lambda _frame: calls.append('high'), priority=10)
+    scope.register(lambda _frame: calls.append('low'), priority=-10)
 
-    scope.build_schedule().execute(max_workers=1)
+    scope.build_schedule().execute(FRAME, max_workers=1)
 
     assert calls == ['high', 'low']
 
@@ -55,19 +56,19 @@ def test_single_dependency_runs_before_dependent() -> None:
     scope = CallbackScope()
     prerequisite_finished = Event()
 
-    def prerequisite() -> str:
+    def prerequisite(_frame: FrameData) -> str:
         prerequisite_finished.set()
         return 'prerequisite'
 
     prerequisite_callback = scope.register(prerequisite)
 
-    def dependent() -> str:
+    def dependent(_frame: FrameData) -> str:
         assert prerequisite_finished.is_set()
         return 'dependent'
 
     scope.register(dependent, after=prerequisite_callback)
 
-    assert scope.build_schedule().execute(max_workers=2) == (
+    assert scope.build_schedule().execute(FRAME, max_workers=2) == (
         'prerequisite',
         'dependent',
     )
@@ -78,21 +79,23 @@ def test_multiple_dependencies_run_before_dependent() -> None:
     barrier = Barrier(2)
     completed = [Event(), Event()]
 
-    def prerequisite(index: int) -> str:
+    def prerequisite(frame: FrameData, index: int) -> str:
+        assert frame is FRAME
         barrier.wait(_WAIT_TIMEOUT)
         completed[index].set()
         return f'prerequisite-{index}'
 
-    first = scope.register(lambda: prerequisite(0))
-    second = scope.register(lambda: prerequisite(1))
+    first = scope.register(lambda frame: prerequisite(frame, 0))
+    second = scope.register(lambda frame: prerequisite(frame, 1))
 
-    def dependent() -> str:
+    def dependent(frame: FrameData) -> str:
+        assert frame is FRAME
         assert all(event.is_set() for event in completed)
         return 'dependent'
 
     scope.register(dependent, after=[first, second])
 
-    assert scope.build_schedule().execute(max_workers=2) == (
+    assert scope.build_schedule().execute(FRAME, max_workers=2) == (
         'prerequisite-0',
         'prerequisite-1',
         'dependent',
@@ -102,12 +105,15 @@ def test_multiple_dependencies_run_before_dependent() -> None:
 def test_priority_is_applied_to_currently_ready_callbacks() -> None:
     scope = CallbackScope()
     calls: list[str] = []
-    prerequisite = scope.register(lambda: calls.append('prerequisite'), priority=0)
-    scope.register(lambda: calls.append('independent'), priority=-10)
-    scope.register(lambda: calls.append('dependent'), priority=10, after=prerequisite)
-    scope.register(lambda: calls.append('highest-ready'), priority=5)
+    prerequisite = scope.register(
+        lambda _frame: calls.append('prerequisite'),
+        priority=0,
+    )
+    scope.register(lambda _frame: calls.append('independent'), priority=-10)
+    scope.register(lambda _frame: calls.append('dependent'), priority=10, after=prerequisite)
+    scope.register(lambda _frame: calls.append('highest-ready'), priority=5)
 
-    scope.build_schedule().execute(max_workers=1)
+    scope.build_schedule().execute(FRAME, max_workers=1)
 
     assert calls == ['highest-ready', 'prerequisite', 'dependent', 'independent']
 
@@ -122,24 +128,24 @@ def test_phase_barriers_prevent_later_callback_start() -> None:
     main_finished = Event()
     last_started = Event()
 
-    def blocking_first() -> str:
+    def blocking_first(_frame: FrameData) -> str:
         first_started.wait(_WAIT_TIMEOUT)
         assert release_first.wait(_WAIT_TIMEOUT)
         first_finished.set()
         return 'first-blocking'
 
-    def completing_first() -> str:
+    def completing_first(_frame: FrameData) -> str:
         first_started.wait(_WAIT_TIMEOUT)
         return 'first-completing'
 
-    def blocking_main() -> str:
+    def blocking_main(_frame: FrameData) -> str:
         assert first_finished.is_set()
         main_started.set()
         assert release_main.wait(_WAIT_TIMEOUT)
         main_finished.set()
         return 'main-blocking'
 
-    def last() -> str:
+    def last(_frame: FrameData) -> str:
         assert main_finished.is_set()
         last_started.set()
         return 'last'
@@ -149,7 +155,7 @@ def test_phase_barriers_prevent_later_callback_start() -> None:
     scope.register(blocking_main, phase=CallbackPhase.MAIN)
     scope.register(last, phase=CallbackPhase.LAST)
     plan = scope.build_schedule()
-    runner = Thread(target=lambda: plan.execute(max_workers=2))
+    runner = Thread(target=lambda: plan.execute(FRAME, max_workers=2))
 
     runner.start()
     first_started.wait(_WAIT_TIMEOUT)
@@ -167,11 +173,11 @@ def test_results_follow_plan_order_not_completion_order() -> None:
     scope = CallbackScope()
     second_finished = Event()
 
-    def first() -> str:
+    def first(_frame: FrameData) -> str:
         assert second_finished.wait(_WAIT_TIMEOUT)
         return 'first'
 
-    def second() -> str:
+    def second(_frame: FrameData) -> str:
         second_finished.set()
         return 'second'
 
@@ -180,7 +186,7 @@ def test_results_follow_plan_order_not_completion_order() -> None:
     plan = scope.build_schedule()
 
     assert plan.callbacks == (first_callback, second_callback)
-    assert plan.execute(max_workers=2) == ('first', 'second')
+    assert plan.execute(FRAME, max_workers=2) == ('first', 'second')
 
 
 def test_failure_stops_submissions_drains_workers_and_propagates() -> None:
@@ -192,17 +198,17 @@ def test_failure_stops_submissions_drains_workers_and_propagates() -> None:
     unsubmitted_started = Event()
     marker = RuntimeError('callback failed')
 
-    def fail() -> None:
+    def fail(_frame: FrameData) -> None:
         assert blocker_started.wait(_WAIT_TIMEOUT)
         failure_raised.set()
         raise marker
 
-    def blocker() -> None:
+    def blocker(_frame: FrameData) -> None:
         blocker_started.set()
         assert release_blocker.wait(_WAIT_TIMEOUT)
         blocker_finished.set()
 
-    def unsubmitted() -> None:
+    def unsubmitted(_frame: FrameData) -> None:
         unsubmitted_started.set()
 
     scope.register(fail, priority=2)
@@ -214,7 +220,7 @@ def test_failure_stops_submissions_drains_workers_and_propagates() -> None:
 
     def execute() -> None:
         try:
-            plan.execute(max_workers=2)
+            plan.execute(FRAME, max_workers=2)
         except BaseException as exception:
             errors.append(exception)
         finally:
@@ -248,23 +254,23 @@ def test_success_and_failure_in_one_completion_batch_fail_fast(
     draining_started = Event()
     marker = RuntimeError('callback failed')
 
-    def fail() -> None:
+    def fail(_frame: FrameData) -> None:
         callbacks_started.wait(_WAIT_TIMEOUT)
         raise marker
 
-    def succeed() -> str:
+    def succeed(_frame: FrameData) -> str:
         callbacks_started.wait(_WAIT_TIMEOUT)
         return 'success'
 
-    def blocker() -> None:
+    def blocker(_frame: FrameData) -> None:
         blocker_started.set()
         assert release_blocker.wait(_WAIT_TIMEOUT)
         blocker_finished.set()
 
-    def unsubmitted() -> None:
+    def unsubmitted(_frame: FrameData) -> None:
         unsubmitted_started.set()
 
-    def dependent() -> None:
+    def dependent(_frame: FrameData) -> None:
         dependent_started.set()
 
     failed_callback = scope.register(fail, priority=4)
@@ -303,7 +309,7 @@ def test_success_and_failure_in_one_completion_batch_fail_fast(
     monkeypatch.setattr(scheduling, 'wait', controlled_wait)
 
     with pytest.raises(RuntimeError, match='callback failed') as exc_info:
-        plan.execute(max_workers=3)
+        plan.execute(FRAME, max_workers=3)
 
     assert exc_info.value is marker
     assert batch_observed
@@ -318,8 +324,9 @@ def test_plan_is_reusable_for_sequential_runs() -> None:
     call_count = 0
     lock = Lock()
 
-    def callback() -> int:
+    def callback(frame: FrameData) -> int:
         nonlocal call_count
+        assert frame is FRAME
         with lock:
             call_count += 1
             return call_count
@@ -327,8 +334,8 @@ def test_plan_is_reusable_for_sequential_runs() -> None:
     scope.register(callback)
     plan = scope.build_schedule()
 
-    assert plan.execute(max_workers=2) == (1,)
-    assert plan.execute(max_workers=2) == (2,)
+    assert plan.execute(FRAME, max_workers=2) == (1,)
+    assert plan.execute(FRAME, max_workers=2) == (2,)
 
 
 def test_plan_rejects_an_overlapping_run() -> None:
@@ -336,38 +343,38 @@ def test_plan_rejects_an_overlapping_run() -> None:
     callback_started = Event()
     release_callback = Event()
 
-    def callback() -> str:
+    def callback(_frame: FrameData) -> str:
         callback_started.set()
         assert release_callback.wait(_WAIT_TIMEOUT)
         return 'result'
 
     scope.register(callback)
     plan = scope.build_schedule()
-    first_run = Thread(target=lambda: plan.execute(max_workers=1))
+    first_run = Thread(target=lambda: plan.execute(FRAME, max_workers=1))
     first_run.start()
     _wait(callback_started)
 
     try:
         with pytest.raises(RuntimeError, match='already executing'):
-            plan.execute(max_workers=1)
+            plan.execute(FRAME, max_workers=1)
     finally:
         release_callback.set()
         _join(first_run)
 
-    assert plan.execute(max_workers=1) == ('result',)
+    assert plan.execute(FRAME, max_workers=1) == ('result',)
 
 
 def test_plan_preserves_its_graph_snapshot() -> None:
     scope = CallbackScope()
     calls: list[str] = []
-    first = scope.register(lambda: calls.append('first'), priority=0)
-    second = scope.register(lambda: calls.append('second'), priority=10)
+    first = scope.register(lambda _frame: calls.append('first'), priority=0)
+    second = scope.register(lambda _frame: calls.append('second'), priority=10)
     plan = scope.build_schedule()
 
     scope.add_dependency(second, after=first)
-    scope.register(lambda: calls.append('new'), priority=20)
+    scope.register(lambda _frame: calls.append('new'), priority=20)
 
-    plan.execute(max_workers=1)
+    plan.execute(FRAME, max_workers=1)
 
     assert calls == ['second', 'first']
     assert plan.callbacks == (second, first)
@@ -377,38 +384,39 @@ def test_empty_plan_executes_repeatedly() -> None:
     plan = CallbackScope().build_schedule()
 
     assert plan.callbacks == ()
-    assert plan.execute() == ()
-    assert plan.execute() == ()
+    assert plan.execute(FRAME) == ()
+    assert plan.execute(FRAME) == ()
 
 
 @pytest.mark.parametrize('max_workers', [0, -1])
 def test_nonpositive_worker_counts_are_rejected(max_workers: int) -> None:
     with pytest.raises(ValueError, match='greater than zero'):
-        CallbackScope().build_schedule().execute(max_workers=max_workers)
+        CallbackScope().build_schedule().execute(FRAME, max_workers=max_workers)
 
 
 @pytest.mark.parametrize('max_workers', [True, 1.5, '2'])
 def test_noninteger_worker_counts_are_rejected(max_workers: object) -> None:
     with pytest.raises(TypeError, match='integer'):
         CallbackScope().build_schedule().execute(
+            FRAME,
             max_workers=max_workers,  # type: ignore[arg-type]
         )
 
 
 def test_workers_are_cleaned_up_after_success_and_callback_failure() -> None:
     successful_scope = CallbackScope()
-    successful_scope.register(lambda: None)
-    successful_scope.build_schedule().execute(max_workers=1)
+    successful_scope.register(lambda _frame: None)
+    successful_scope.build_schedule().execute(FRAME, max_workers=1)
     assert not any(thread.name.startswith('carla-callback') for thread in enumerate_threads())
 
     failing_scope = CallbackScope()
 
-    def fail() -> None:
+    def fail(_frame: FrameData) -> None:
         raise KeyboardInterrupt('interrupted')
 
     failing_scope.register(fail)
     with pytest.raises(KeyboardInterrupt, match='interrupted'):
-        failing_scope.build_schedule().execute(max_workers=1)
+        failing_scope.build_schedule().execute(FRAME, max_workers=1)
 
     assert not any(thread.name.startswith('carla-callback') for thread in enumerate_threads())
 
@@ -421,7 +429,7 @@ def test_workers_are_cleaned_up_after_scheduler_interruption(
     release_callback = Event()
     callback_finished = Event()
 
-    def callback() -> None:
+    def callback(_frame: FrameData) -> None:
         callback_started.set()
         assert release_callback.wait(_WAIT_TIMEOUT)
         callback_finished.set()
@@ -435,7 +443,7 @@ def test_workers_are_cleaned_up_after_scheduler_interruption(
     monkeypatch.setattr(scheduling, 'wait', interrupt_wait)
 
     with pytest.raises(KeyboardInterrupt):
-        scope.build_schedule().execute(max_workers=1)
+        scope.build_schedule().execute(FRAME, max_workers=1)
 
     assert callback_finished.is_set()
     assert not any(thread.name.startswith('carla-callback') for thread in enumerate_threads())
@@ -446,8 +454,9 @@ def test_worker_override_does_not_mutate_plan_or_later_executions() -> None:
     barrier = Barrier(2)
     calls = 0
 
-    def callback() -> int:
+    def callback(frame: FrameData) -> int:
         nonlocal calls
+        assert frame is FRAME
         calls += 1
         if calls > 2:
             return barrier.wait(_WAIT_TIMEOUT)
@@ -457,10 +466,62 @@ def test_worker_override_does_not_mutate_plan_or_later_executions() -> None:
     second = scope.register(callback)
     plan = scope.build_schedule()
 
-    assert plan.execute(max_workers=1) == (1, 2)
+    assert plan.execute(FRAME, max_workers=1) == (1, 2)
     assert plan.callbacks == (first, second)
 
-    results = plan.execute()
+    results = plan.execute(FRAME)
 
     assert sorted(results) == [0, 1]
     assert plan.callbacks == (first, second)
+
+
+def test_all_callbacks_receive_identical_frame_object() -> None:
+    scope = CallbackScope()
+    barrier = Barrier(2)
+    received: list[FrameData] = []
+    prerequisite_finished = Event()
+
+    def independent(frame: FrameData) -> None:
+        received.append(frame)
+        barrier.wait(_WAIT_TIMEOUT)
+
+    first = scope.register(independent)
+    second = scope.register(independent)
+
+    def dependent(frame: FrameData) -> None:
+        assert first is not second
+        assert prerequisite_finished.is_set()
+        received.append(frame)
+
+    dependent_callback = scope.register(dependent, after=[first, second])
+
+    def mark_finished(frame: FrameData) -> None:
+        assert frame is FRAME
+        prerequisite_finished.set()
+
+    finished = scope.register(mark_finished, after=[first, second], priority=10)
+    scope.add_dependency(dependent_callback, after=finished)
+    scope.build_schedule().execute(FRAME, max_workers=2)
+
+    assert received == [FRAME, FRAME, FRAME]
+    assert all(frame is FRAME for frame in received)
+
+
+def test_plan_reuse_with_different_frame_objects() -> None:
+    scope = CallbackScope()
+    received: list[FrameData] = []
+
+    def callback(frame: FrameData) -> int:
+        received.append(frame)
+        return frame.frame_id
+
+    scope.register(callback)
+    plan = scope.build_schedule()
+    first = FrameData(frame_id=10, timestamp=1.0)
+    second = FrameData(frame_id=11, timestamp=1.1)
+
+    assert plan.execute(first, max_workers=1) == (10,)
+    assert plan.execute(second, max_workers=1) == (11,)
+    assert received == [first, second]
+    assert received[0] is first
+    assert received[1] is second

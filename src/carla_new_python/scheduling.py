@@ -13,6 +13,14 @@ from typing import Protocol
 _DEFAULT_MAX_WORKERS = 4
 
 
+@dataclass(frozen=True, slots=True)
+class FrameData:
+    """Caller-supplied metadata for one callback-plan execution."""
+
+    frame_id: int
+    timestamp: float
+
+
 class CallbackPhase(IntEnum):
     """A scope-local phase ordered FIRST, MAIN, then LAST."""
 
@@ -27,7 +35,7 @@ class CallbackGraphError(ValueError):
 
 class _CallbackRegistration(Protocol):
     @property
-    def function(self) -> Callable[[], object]: ...
+    def function(self) -> Callable[[FrameData], object]: ...
 
     @property
     def priority(self) -> int: ...
@@ -44,14 +52,14 @@ class _CallbackRegistration(Protocol):
     @property
     def dependencies(self) -> tuple[object, ...]: ...
 
-    def __call__(self) -> object: ...
+    def __call__(self, frame: FrameData) -> object: ...
 
 
 @dataclass(eq=False, frozen=True)
 class RegisteredCallback[CallbackResult]:
-    """A registered zero-argument callback and its scheduling metadata."""
+    """A registered frame callback and its scheduling metadata."""
 
-    function: Callable[[], CallbackResult]
+    function: Callable[[FrameData], CallbackResult]
     priority: int
     phase: CallbackPhase
     _scope: CallbackScope = field(repr=False)
@@ -62,9 +70,9 @@ class RegisteredCallback[CallbackResult]:
         """Return the callback's declared dependencies."""
         return tuple(self._dependencies)
 
-    def __call__(self) -> CallbackResult:
+    def __call__(self, frame: FrameData) -> CallbackResult:
         """Invoke the underlying callback."""
-        return self.function()
+        return self.function(frame)
 
 
 @dataclass(frozen=True)
@@ -86,14 +94,19 @@ class CallbackPlan:
         """Return callbacks in validated sequential-plan order."""
         return self._graph.callbacks
 
-    def execute(self, *, max_workers: int = _DEFAULT_MAX_WORKERS) -> tuple[object, ...]:
+    def execute(
+        self,
+        frame: FrameData,
+        *,
+        max_workers: int = _DEFAULT_MAX_WORKERS,
+    ) -> tuple[object, ...]:
         """Execute the graph synchronously and reject an overlapping run."""
         _validate_max_workers(max_workers)
         if not self._execution_lock.acquire(blocking=False):
             raise RuntimeError('parallel callback plan is already executing')
 
         try:
-            return _execute_parallel_graph(self._graph, max_workers)
+            return _execute_parallel_graph(self._graph, frame, max_workers)
         finally:
             self._execution_lock.release()
 
@@ -107,7 +120,7 @@ class CallbackScope:
 
     def register[ResultType](
         self,
-        function: Callable[[], ResultType],
+        function: Callable[[FrameData], ResultType],
         *,
         priority: int = 0,
         phase: CallbackPhase = CallbackPhase.MAIN,
@@ -132,11 +145,13 @@ class CallbackScope:
         priority: int = 0,
         phase: CallbackPhase = CallbackPhase.MAIN,
         after: _CallbackRegistration | Iterable[_CallbackRegistration] | None = None,
-    ) -> Callable[[Callable[[], ResultType]], RegisteredCallback[ResultType]]:
+    ) -> Callable[[Callable[[FrameData], ResultType]], RegisteredCallback[ResultType]]:
         """Return a decorator that replaces a function with its callable registration handle."""
         dependencies = _dependency_items(after)
 
-        def decorate(function: Callable[[], ResultType]) -> RegisteredCallback[ResultType]:
+        def decorate(
+            function: Callable[[FrameData], ResultType],
+        ) -> RegisteredCallback[ResultType]:
             return self.register(function, priority=priority, phase=phase, after=dependencies)
 
         return decorate
@@ -282,6 +297,7 @@ def _validate_max_workers(max_workers: int) -> None:
 
 def _execute_parallel_graph(
     graph: _CallbackGraphSnapshot,
+    frame: FrameData,
     max_workers: int,
 ) -> tuple[object, ...]:
     results: list[object] = [None] * len(graph.callbacks)
@@ -290,12 +306,13 @@ def _execute_parallel_graph(
         thread_name_prefix='carla-callback',
     ) as executor:
         for phase in graph.phases:
-            _execute_phase(graph, phase, results, executor, max_workers)
+            _execute_phase(graph, frame, phase, results, executor, max_workers)
     return tuple(results)
 
 
 def _execute_phase(
     graph: _CallbackGraphSnapshot,
+    frame: FrameData,
     phase: tuple[int, ...],
     results: list[object],
     executor: ThreadPoolExecutor,
@@ -305,7 +322,7 @@ def _execute_phase(
     active: dict[Future[object], int] = {}
     completed = 0
     while completed < len(phase):
-        _submit_ready(graph, ready, active, executor, max_workers)
+        _submit_ready(graph, frame, ready, active, executor, max_workers)
         if not active:
             raise CallbackGraphError('callback graph could not make progress')
 
@@ -349,6 +366,7 @@ def _prepare_phase(
 
 def _submit_ready(
     graph: _CallbackGraphSnapshot,
+    frame: FrameData,
     ready: list[tuple[int, int]],
     active: dict[Future[object], int],
     executor: ThreadPoolExecutor,
@@ -356,7 +374,7 @@ def _submit_ready(
 ) -> None:
     while ready and len(active) < max_workers:
         _, index = heappop(ready)
-        active[executor.submit(graph.callbacks[index])] = index
+        active[executor.submit(graph.callbacks[index], frame)] = index
 
 
 def _process_completed(
