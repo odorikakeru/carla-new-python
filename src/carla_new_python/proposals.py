@@ -196,29 +196,53 @@ class ControllerRuntime[ControllerResult]:
         generation = self._begin_invocation(frame)
         workers: list[tuple[Thread, Event, list[BaseException]]] = []
         result: list[ControllerResult] = []
-        controller_error: BaseException | None = None
-        join_interruption: BaseException | None = None
+        failures: list[BaseException] = []
         try:
-            self._start_proposers(frame, generation, workers)
-            for _, ready, _ in workers:
-                ready.wait()
-
-            snapshot = self._publish_generation(frame, generation)
-            controller_error = self._invoke_controller(frame, snapshot, result)
+            try:
+                self._run_accepted_frame(frame, generation, workers, result, failures)
+            except BaseException as exception:
+                failures.append(exception)
         finally:
-            join_interruption = self._join_proposers(workers)
-            self._end_invocation()
+            try:
+                failures.extend(self._join_proposers(workers))
+            except BaseException as exception:
+                failures.append(exception)
+            failures.extend(exception for _, _, errors in workers for exception in errors)
+            try:
+                self._end_invocation()
+            except BaseException as exception:
+                failures.append(exception)
 
-        failures = [exception for _, _, errors in workers for exception in errors]
-        if controller_error is not None:
-            failures.append(controller_error)
-        if join_interruption is not None:
-            failures.append(join_interruption)
         if len(failures) == 1:
             raise failures[0]
         if failures:
             raise BaseExceptionGroup('controller invocation failed', failures)
         return result[0]
+
+    def _run_accepted_frame(
+        self,
+        frame: FrameData,
+        generation: int,
+        workers: list[tuple[Thread, Event, list[BaseException]]],
+        result: list[ControllerResult],
+        failures: list[BaseException],
+    ) -> None:
+        try:
+            self._start_proposers(frame, generation, workers)
+        except BaseException as exception:
+            failures.append(exception)
+            return
+
+        with self._condition:
+            self._latest_frame_id = frame.frame_id
+
+        try:
+            for _, ready, _ in workers:
+                ready.wait()
+            snapshot = self._publish_generation(frame, generation)
+            result.append(self._controller(frame, snapshot))
+        except BaseException as exception:
+            failures.append(exception)
 
     def _start_proposers(
         self,
@@ -239,33 +263,22 @@ class ControllerRuntime[ControllerResult]:
             workers.append((worker, ready, failures))
             worker.start()
 
-    def _invoke_controller(
-        self,
-        frame: FrameData,
-        snapshot: ProposalSnapshot,
-        result: list[ControllerResult],
-    ) -> BaseException | None:
-        try:
-            result.append(self._controller(frame, snapshot))
-        except BaseException as exception:
-            return exception
-        return None
-
     def _join_proposers(
         self,
         workers: list[tuple[Thread, Event, list[BaseException]]],
-    ) -> BaseException | None:
-        interruption: BaseException | None = None
+    ) -> list[BaseException]:
+        failures: list[BaseException] = []
         for worker, _, _ in workers:
-            while worker.ident is not None and worker.is_alive():
+            while worker.ident is not None:
                 try:
                     worker.join()
                 except BaseException as exception:
-                    if interruption is None:
-                        interruption = exception
+                    failures.append(exception)
+                else:
+                    break
             with self._condition:
                 self._active_threads.discard(worker)
-        return interruption
+        return failures
 
     def shutdown(self) -> None:
         """Close registration and publication, then wait for active work to finish."""
@@ -319,13 +332,15 @@ class ControllerRuntime[ControllerResult]:
         acquired = False
         try:
             with self._condition:
-                while (self._swapping or slot.write_lease) and not self._closed:
+                while self._swapping or slot.write_lease:
                     self._condition.wait()
-                if self._closed:
-                    raise ProposalRuntimeClosed('proposal runtime is closed')
                 if proposal is not None and not proposal._valid:
                     raise RuntimeError('proposal handle is no longer valid')
-                if generation != self._generation or generation <= self._published_generation:
+                if (
+                    not self._active_invocation
+                    or generation != self._generation
+                    or generation <= self._published_generation
+                ):
                     raise StaleProposalError(
                         'proposal belongs to an obsolete controller invocation'
                     )
@@ -370,13 +385,15 @@ class ControllerRuntime[ControllerResult]:
                 raise StaleProposalError('controller frame is older than the latest invocation')
             self._active_invocation = True
             self._active_threads.add(current_thread())
-            self._latest_frame_id = frame.frame_id
             self._generation += 1
             return self._generation
 
     def _end_invocation(self) -> None:
         with self._condition:
             self._active_threads.discard(current_thread())
+            self._swapping = False
+            for slot in self._slots:
+                slot.write_lease = False
             self._active_invocation = False
             self._condition.notify_all()
 

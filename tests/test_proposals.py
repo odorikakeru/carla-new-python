@@ -1,7 +1,8 @@
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Lock, Thread
 
 import pytest
 
+import carla_new_python.proposals as proposal_runtime
 from carla_new_python import (
     NO_UPDATE,
     ControllerRuntime,
@@ -167,12 +168,12 @@ def test_active_write_lease_blocks_atomic_swap_and_new_writes() -> None:
         if value != 'published':
             original_publish(target_slot, generation, value, proposal)
             return
+        original_publish(target_slot, generation, value, proposal)
         with runtime._condition:
             target_slot.write_lease = True
+        proposal._ready.set()
         lease_active.set()
         assert release_lease.wait(_WAIT_TIMEOUT)
-        write_index = 1 - target_slot.read_index
-        target_slot.buffers[write_index] = _Cell(generation, 2, value)
         with runtime._condition:
             target_slot.write_lease = False
             runtime._condition.notify_all()
@@ -324,3 +325,204 @@ def test_shutdown_waits_for_active_work_and_closes_runtime() -> None:
     assert slot.buffers[slot.read_index].value == 1
     with pytest.raises(ProposalRuntimeClosed):
         runtime.run_frame(_frame(2))
+
+
+def test_start_failure_before_thread_start_drains_and_resets(monkeypatch) -> None:
+    original_thread = Thread
+    callback_started = Event()
+    release_callback = Event()
+    controller_calls: list[int] = []
+    startup_error = RuntimeError('start failed before starting')
+
+    class FailingStartThread(original_thread):
+        count = 0
+
+        def __init__(self, *args, **kwargs) -> None:
+            type(self).count += 1
+            self.ordinal = type(self).count
+            super().__init__(*args, **kwargs)
+
+        def start(self) -> None:
+            if self.ordinal == 2:
+                raise startup_error
+            super().start()
+
+    monkeypatch.setattr(proposal_runtime, 'Thread', FailingStartThread)
+    runtime = ControllerRuntime(
+        lambda _frame, proposals: (controller_calls.append(1), dict(proposals))[1]
+    )
+
+    def first(_frame: FrameData) -> int:
+        callback_started.set()
+        assert release_callback.wait(_WAIT_TIMEOUT)
+        return 1
+
+    runtime.register('first', first)
+    runtime.register('second', lambda _frame: 2)
+    invocation_errors: list[BaseException] = []
+
+    def invoke() -> None:
+        try:
+            runtime.run_frame(_frame(7))
+        except BaseException as exception:
+            invocation_errors.append(exception)
+
+    runner = original_thread(target=invoke)
+    runner.start()
+    _wait(callback_started)
+    release_callback.set()
+    _join(runner)
+
+    assert invocation_errors == [startup_error]
+    assert controller_calls == []
+    assert not runtime._active_invocation
+    assert runtime._active_threads == set()
+    assert all(not slot.write_lease for slot in runtime._slots)
+    assert runtime.run_frame(_frame(1)) == {'first': 1, 'second': 2}
+
+
+def test_start_failure_after_thread_start_drains_started_threads(monkeypatch) -> None:
+    original_thread = Thread
+    callbacks_started = Event()
+    callbacks_started_count = 0
+    callbacks_started_lock = Lock()
+    release_callbacks = Event()
+    controller_calls: list[int] = []
+    startup_error = RuntimeError('start raised after starting')
+
+    class StartThenFailThread(original_thread):
+        count = 0
+
+        def __init__(self, *args, **kwargs) -> None:
+            type(self).count += 1
+            self.ordinal = type(self).count
+            super().__init__(*args, **kwargs)
+
+        def start(self) -> None:
+            super().start()
+            if self.ordinal == 2:
+                raise startup_error
+
+    monkeypatch.setattr(proposal_runtime, 'Thread', StartThenFailThread)
+    runtime = ControllerRuntime(
+        lambda _frame, proposals: (controller_calls.append(1), dict(proposals))[1]
+    )
+
+    def proposer(value: int):
+        def callback(_frame: FrameData) -> int:
+            nonlocal callbacks_started_count
+            with callbacks_started_lock:
+                callbacks_started_count += 1
+                if callbacks_started_count == 2:
+                    callbacks_started.set()
+            assert release_callbacks.wait(_WAIT_TIMEOUT)
+            return value
+
+        return callback
+
+    runtime.register('first', proposer(1))
+    runtime.register('second', proposer(2))
+    invocation_errors: list[BaseException] = []
+
+    def invoke() -> None:
+        try:
+            runtime.run_frame(_frame(7))
+        except BaseException as exception:
+            invocation_errors.append(exception)
+
+    runner = original_thread(target=invoke)
+    runner.start()
+    _wait(callbacks_started)
+    release_callbacks.set()
+    _join(runner)
+
+    assert invocation_errors == [startup_error]
+    assert controller_calls == []
+    assert not runtime._active_invocation
+    assert runtime._active_threads == set()
+    assert all(not slot.write_lease for slot in runtime._slots)
+    assert runtime.run_frame(_frame(1)) == {'first': 1, 'second': 2}
+
+
+def test_shutdown_drains_accepted_publication_and_rejects_new_admissions() -> None:
+    publication_entered = Event()
+    release_publication = Event()
+    shutdown_finished = Event()
+    controller_calls: list[int] = []
+    runtime = ControllerRuntime(
+        lambda _frame, proposals: (controller_calls.append(1), dict(proposals))[1]
+    )
+    original_publish = runtime._publish
+
+    def paused_publish(slot, generation, value, proposal) -> None:
+        publication_entered.set()
+        assert release_publication.wait(_WAIT_TIMEOUT)
+        original_publish(slot, generation, value, proposal)
+
+    runtime._publish = paused_publish
+    runtime.register('p', lambda _frame: 1)
+    results: list[object] = []
+    invocation_errors: list[BaseException] = []
+
+    def invoke() -> None:
+        try:
+            results.append(runtime.run_frame(_frame(1)))
+        except BaseException as exception:
+            invocation_errors.append(exception)
+
+    runner = Thread(target=invoke)
+    runner.start()
+    _wait(publication_entered)
+    shutdown_thread = Thread(target=lambda: (runtime.shutdown(), shutdown_finished.set()))
+    shutdown_thread.start()
+    with runtime._condition:
+        while not runtime._closed:
+            runtime._condition.wait(_WAIT_TIMEOUT)
+
+    with pytest.raises(ProposalRuntimeClosed):
+        runtime.run_frame(_frame(2))
+    with pytest.raises(ProposalRuntimeClosed):
+        runtime.register('later', lambda _frame: 3)
+    assert not shutdown_finished.is_set()
+
+    release_publication.set()
+    _join(runner)
+    _join(shutdown_thread)
+    runtime.shutdown()
+
+    assert results == [{'p': 1}]
+    assert invocation_errors == []
+    assert controller_calls == [1]
+    assert shutdown_finished.is_set()
+    with pytest.raises(ProposalRuntimeClosed):
+        runtime.run_frame(_frame(2))
+    with pytest.raises(ProposalRuntimeClosed):
+        runtime.register('later', lambda _frame: 3)
+
+
+def test_callback_controller_and_cleanup_failures_are_all_preserved(monkeypatch) -> None:
+    original_thread = Thread
+    callback_error = ValueError('callback failed')
+    controller_error = LookupError('controller failed')
+    cleanup_error = RuntimeError('join interrupted')
+
+    class InterruptedJoinThread(original_thread):
+        failed_join = False
+
+        def join(self, timeout=None) -> None:
+            if self.name.startswith('carla-proposer-') and not type(self).failed_join:
+                type(self).failed_join = True
+                raise cleanup_error
+            super().join(timeout)
+
+    monkeypatch.setattr(proposal_runtime, 'Thread', InterruptedJoinThread)
+    runtime = ControllerRuntime(lambda _frame, _proposals: (_ for _ in ()).throw(controller_error))
+    runtime.register('p', lambda _frame: (_ for _ in ()).throw(callback_error))
+
+    with pytest.raises(ExceptionGroup) as exc_info:
+        runtime.run_frame(_frame(1))
+
+    assert exc_info.value.exceptions == (controller_error, cleanup_error, callback_error)
+    assert not runtime._active_invocation
+    assert runtime._active_threads == set()
+    runtime.shutdown()

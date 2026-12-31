@@ -247,11 +247,18 @@ not alter `CallbackPlan` or `FrameDispatcher`.
   is no removal or mutation of the registered set during active work.
 - A proposer exception does not suppress successful proposals: the controller
   still receives the snapshot, then the original proposer exception is raised.
-  Multiple proposer/controller failures are raised in a `BaseExceptionGroup`.
-- `shutdown()` closes registration and publication and waits for the current
-  invocation and its proposer callbacks. It is drain-only; it cannot forcibly
-  stop Python threads. Calling it from the runtime's own callback/controller
-  raises `RuntimeError`.
+  A sole failure is re-raised unchanged; multiple callback, controller, startup,
+  or cleanup failures are preserved in a `BaseExceptionGroup`.
+- If starting any proposer thread fails, the controller is not invoked. Every
+  attempted thread is tracked before `start()`; started threads are drained,
+  never-started threads are skipped, and runtime lifecycle state is cleared
+  before the startup exception is reported.
+- `shutdown()` closes admission to new registrations and `run_frame()` calls,
+  then waits for work accepted before shutdown. Those invocations retain
+  publication rights until their coordinated snapshot and controller callback
+  finish. Shutdown is drain-only; it cannot forcibly stop Python threads.
+  Repeated shutdown is safe, and calling it from the runtime's own
+  callback/controller raises `RuntimeError`.
 
 The exact public naming/type protocol is provisional. The prototype chooses
 callback-scoped handles, last-update-wins before the boundary, stale rejection
