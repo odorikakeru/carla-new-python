@@ -11,11 +11,13 @@ contains the long-term roadmap. GitHub Issues and pull requests track
 implementation work.
 
 The current runtime is defined by
-[`scheduling.py`](../../src/carla_new_python/scheduling.py), with behavior
-covered by [`test_scheduling.py`](../../tests/test_scheduling.py) and
-[`test_parallel_scheduling.py`](../../tests/test_parallel_scheduling.py). It
-does not provide CARLA, native binding, controller, sensor, or proposal-buffer
-functionality.
+[`scheduling.py`](../../src/carla_new_python/scheduling.py) and
+[`dispatching.py`](../../src/carla_new_python/dispatching.py), with behavior
+covered by [`test_scheduling.py`](../../tests/test_scheduling.py),
+[`test_parallel_scheduling.py`](../../tests/test_parallel_scheduling.py), and
+[`test_frame_dispatch_runtime.py`](../../tests/test_frame_dispatch_runtime.py).
+It does not provide CARLA, native binding, controller, sensor, or
+proposal-buffer functionality.
 
 ## Registration
 
@@ -118,31 +120,116 @@ when the failure was observed can still produce side effects. Dependents of
 failed callbacks are not started. There is currently no exception aggregation
 or configurable failure policy.
 
+## Frame dispatch
+
+`FrameDispatcher` adds one bounded, lossless frame queue and one dispatch
+worker per named `CallbackPlan`. Each plan must be distinct. Constructing a
+dispatcher does not start worker threads; `start()` starts them once. `submit()`
+rejects a non-`FrameData` value and admits a frame only while the dispatcher is
+running.
+
+The plan worker dequeues one frame, runs the plan to completion, then moves to
+the next frame. Consequently:
+
+- no two executions of one dispatched scope plan overlap;
+- frames execute in that scope's FIFO admission order;
+- different scope workers can execute their plans concurrently; and
+- callbacks inside each plan retain the existing priorities, dependencies,
+  phase barriers, bounded worker submissions, result ordering, and failure
+  behavior.
+
+`queue_capacity` bounds the number of pending frames in each queue. The active
+frame is already outside the queue and is not included in queue depth.
+Diagnostics therefore show pending, not active-plus-pending, frames.
+
+### Admission, backpressure, and shutdown
+
+Admission to one scope is linearized while holding the dispatcher's condition
+lock. If that scope's queue is full, `submit()` blocks until the worker frees a
+slot. It never drops or overwrites a frame. Concurrent submitters have no
+fairness guarantee; "admission order" is the order in which their queue
+insertions become atomic, not the order in which threads begin calling
+`submit()`.
+
+`submit(frame, scopes=[...])` admits the selected scopes sequentially in the
+selected iterable's order. It is **not an atomic multi-scope broadcast**:
+earlier scopes may receive the frame while a later scope is blocked. If
+shutdown starts before that later admission, `FrameDispatcherClosed` wakes the
+blocked caller, and the already-accepted admissions remain queued for
+draining. Unknown names, duplicate selections, and an empty selection are
+validated before any admission.
+
+Passing no `scopes` selects every configured scope in mapping insertion order.
+This is convenient, but remains the same non-atomic sequence of per-scope
+admissions rather than a frame-wide barrier.
+
+`shutdown()` atomically closes admission, wakes all blocked admissions, and
+waits for every previously accepted frame to finish. A blocked submit raises
+`FrameDispatcherClosed`; accepted frames are not discarded. The scope workers
+exit after their queues are empty, so repeated `shutdown()` calls wait for or
+observe the completed drain without starting new threads. Calling `shutdown()`
+from a dispatcher worker raises immediately to avoid joining the current
+thread. If the shutdown caller receives an interruption while joining, the
+drain still completes before that interruption is re-raised.
+
+There is no forced shutdown or callback cancellation. A callback that never
+returns therefore prevents graceful drain from returning, as with the
+underlying synchronous plan API. Python worker threads are not forcibly
+terminated.
+
+### Failures and diagnostics
+
+A callback or scheduler exception for one frame is captured as a
+`FrameDispatchFailure`. The scope worker remains available and continues with
+the next accepted frame. The failure count is incremented and the original
+exception remains available through the failure's cause and
+`original_exception` attribute.
+
+`shutdown()` reports all captured failures by raising `FrameDispatchError`,
+an `ExceptionGroup`, only after accepted work has drained. The failure records
+are also available from the read-only `failures` tuple before or after
+shutdown. An unexamined `shutdown()` failure is therefore explicit rather than
+a silent background exception.
+
+`diagnostics` returns a mapping proxy whose values are frozen
+`ScopeDispatchDiagnostics` snapshots. Each scope exposes:
+
+- `queue_depth`: pending frames;
+- `accepted`: frames admitted to that scope;
+- `completed`: frames whose complete plan execution succeeded; and
+- `failed`: frames whose plan execution raised.
+
+Execution timing is deliberately omitted until it can be captured reliably and
+inexpensively.
+
 ## Current limitations and open design work
 
 The following are **not implemented**. They must not be inferred from the
 current scheduling guarantees:
 
-- automatic or asynchronous **frame dispatch**, simulation ticking, frame
-  queues, and frame skipping;
-- bounded cross-frame queues and their overflow or **backpressure** policies;
+- automatic simulation ticking, frame dropping, overwrite/latest-value
+  policies, or skip policies;
+- atomic broadcast of one frame to all scopes;
+- deadlines, public cancellation, or a non-draining forced shutdown;
 - registration-level `max_concurrency`, including overlap protection across
   different plans that share a registration;
 - thread-safe concurrent registration, unregistration, or registration
   lifecycle semantics while plans are executing;
-- public cancellation or deadline behavior for callback work; failure-time
-  future cancellation is only the current internal drain behavior;
+- failure-time future cancellation is only the current internal plan drain
+  behavior; dispatcher frame failures do not add a new callback failure
+  policy;
 - asyncio, multiprocessing, global `INITIAL`/`FINAL` barriers, or cross-scope
   dependencies;
-- built-in callback timing, queue metrics, barrier-wait diagnostics, dropped
-  frame reporting, tracing, or profiler integration; and
+- built-in callback timing, barrier-wait diagnostics, tracing, dropped-frame
+  reporting, or profiler integration; and
 - controller proposal buffering, CARLA sensor or actor views, and native
   integration.
 
 The [project plan](../planning/project-plan.md) and relevant accepted
 [ADRs](../adr/README.md) retain candidate directions, including controller
 proposal synchronization and future deadline, queue, and concurrency concepts.
-Exact dispatch APIs, queue bounds, registration concurrency, backpressure
-responses, cancellation, and diagnostics remain open until future Issues and
-accepted decisions define them. This document records them as future work; it
-does not select those behaviors.
+Queue bounds are currently configured once per dispatcher. Different
+per-scope bounds, timed or cancellation-aware admission, automatic ticking,
+frame alignment, registration concurrency, and additional backpressure
+responses remain open until future Issues and accepted decisions define them.
+This document records them as future work; it does not select those behaviors.

@@ -1,5 +1,12 @@
 """Experimental scaffold for a redesigned CARLA Python client."""
 
+from .dispatching import (
+    FrameDispatcher,
+    FrameDispatcherClosed,
+    FrameDispatchError,
+    FrameDispatchFailure,
+    ScopeDispatchDiagnostics,
+)
 from .scheduling import (
     CallbackGraphError,
     CallbackPhase,
@@ -14,6 +21,11 @@ __all__ = [
     'CallbackPhase',
     'CallbackPlan',
     'CallbackScope',
+    'FrameDispatchError',
+    'FrameDispatchFailure',
+    'FrameDispatcher',
+    'FrameDispatcherClosed',
     'FrameData',
     'RegisteredCallback',
+    'ScopeDispatchDiagnostics',
 ]

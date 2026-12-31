@@ -1,0 +1,344 @@
+from threading import Barrier, Event, Lock, Thread, enumerate
+
+import pytest
+
+from carla_new_python import (
+    CallbackScope,
+    FrameData,
+    FrameDispatcher,
+    FrameDispatcherClosed,
+    FrameDispatchError,
+)
+
+_WAIT_TIMEOUT = 5.0
+
+
+def _frame(frame_id: int) -> FrameData:
+    return FrameData(frame_id=frame_id, timestamp=frame_id / 10)
+
+
+def _wait(event: Event) -> None:
+    assert event.wait(_WAIT_TIMEOUT)
+
+
+def _join(thread: Thread) -> None:
+    thread.join(_WAIT_TIMEOUT)
+    assert not thread.is_alive()
+
+
+def _plan(callback):
+    scope = CallbackScope()
+    scope.register(callback)
+    return scope.build_schedule()
+
+
+def test_saturated_queue_applies_lossless_blocking_backpressure() -> None:
+    started = [Event(), Event(), Event()]
+    release = [Event(), Event(), Event()]
+
+    def callback(frame: FrameData) -> None:
+        started[frame.frame_id].set()
+        assert release[frame.frame_id].wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(0))
+    _wait(started[0])
+    dispatcher.submit(_frame(1))
+
+    submitting = Event()
+    admitted = Event()
+
+    def submit_third() -> None:
+        submitting.set()
+        dispatcher.submit(_frame(2))
+        admitted.set()
+
+    submitter = Thread(target=submit_third)
+    submitter.start()
+    _wait(submitting)
+    assert not admitted.is_set()
+    assert dispatcher.diagnostics['scope'].accepted == 2
+
+    release[0].set()
+    _wait(started[1])
+    _wait(admitted)
+    _join(submitter)
+    release[1].set()
+    _wait(started[2])
+    release[2].set()
+    dispatcher.shutdown()
+
+    assert dispatcher.diagnostics['scope'].queue_depth == 0
+    assert dispatcher.diagnostics['scope'].accepted == 3
+    assert dispatcher.diagnostics['scope'].completed == 3
+
+
+def test_each_scope_processes_frames_in_admission_order() -> None:
+    received: list[FrameData] = []
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda frame: received.append(frame))},
+        queue_capacity=3,
+        max_workers=1,
+    )
+    frames = tuple(_frame(frame_id) for frame_id in range(3))
+
+    dispatcher.start()
+    for frame in frames:
+        dispatcher.submit(frame)
+    dispatcher.shutdown()
+
+    assert received == list(frames)
+
+
+def test_different_scopes_progress_independently() -> None:
+    slow_started = Event()
+    release_slow = Event()
+    fast_finished = Event()
+
+    def slow(_frame: FrameData) -> None:
+        slow_started.set()
+        assert release_slow.wait(_WAIT_TIMEOUT)
+
+    def fast(_frame: FrameData) -> None:
+        fast_finished.set()
+
+    dispatcher = FrameDispatcher(
+        {'slow': _plan(slow), 'fast': _plan(fast)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1), scopes=['slow'])
+    _wait(slow_started)
+    dispatcher.submit(_frame(2), scopes=['fast'])
+
+    _wait(fast_finished)
+    assert not release_slow.is_set()
+
+    release_slow.set()
+    dispatcher.shutdown()
+
+
+def test_concurrent_submissions_are_all_admitted_once() -> None:
+    submission_count = 12
+    start_submitting = Barrier(submission_count)
+    received: set[int] = set()
+    lock = Lock()
+
+    def callback(frame: FrameData) -> None:
+        with lock:
+            received.add(frame.frame_id)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=submission_count,
+        max_workers=1,
+    )
+    dispatcher.start()
+    submitters = [
+        Thread(
+            target=lambda frame_id=frame_id: (
+                start_submitting.wait(_WAIT_TIMEOUT),
+                dispatcher.submit(_frame(frame_id)),
+            )
+        )
+        for frame_id in range(submission_count)
+    ]
+
+    for submitter in submitters:
+        submitter.start()
+    for submitter in submitters:
+        _join(submitter)
+    dispatcher.shutdown()
+
+    diagnostics = dispatcher.diagnostics['scope']
+    assert received == set(range(submission_count))
+    assert diagnostics.accepted == submission_count
+    assert diagnostics.completed == submission_count
+    assert diagnostics.failed == 0
+
+
+def test_shutdown_drains_accepted_work_before_returning() -> None:
+    callback_started = Event()
+    release_callback = Event()
+    shutdown_requested = Event()
+    shutdown_finished = Event()
+
+    def callback(_frame: FrameData) -> None:
+        callback_started.set()
+        assert release_callback.wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    _wait(callback_started)
+
+    def shutdown() -> None:
+        shutdown_requested.set()
+        dispatcher.shutdown()
+        shutdown_finished.set()
+
+    shutdown_thread = Thread(target=shutdown)
+    shutdown_thread.start()
+    _wait(shutdown_requested)
+    assert not shutdown_finished.is_set()
+
+    release_callback.set()
+    _join(shutdown_thread)
+
+    assert dispatcher.diagnostics['scope'].completed == 1
+
+
+def test_callback_failures_are_reported_after_other_frames_drain() -> None:
+    marker = RuntimeError('callback failed')
+    processed: list[int] = []
+
+    def callback(frame: FrameData) -> None:
+        processed.append(frame.frame_id)
+        if frame.frame_id == 1:
+            raise marker
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=2,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    dispatcher.submit(_frame(2))
+
+    with pytest.raises(FrameDispatchError) as exc_info:
+        dispatcher.shutdown()
+
+    assert processed == [1, 2]
+    assert len(exc_info.value.exceptions) == 1
+    failure = exc_info.value.exceptions[0]
+    assert failure.scope == 'scope'
+    assert failure.frame.frame_id == 1
+    assert failure.original_exception is marker
+    assert dispatcher.diagnostics['scope'].completed == 1
+    assert dispatcher.diagnostics['scope'].failed == 1
+    assert dispatcher.failures == (failure,)
+
+
+def test_shutdown_wakes_blocked_admission_without_dropping_accepted_frames() -> None:
+    callback_started = Event()
+    release_callback = Event()
+    processed: list[int] = []
+
+    def callback(frame: FrameData) -> None:
+        processed.append(frame.frame_id)
+        if frame.frame_id == 1:
+            callback_started.set()
+            assert release_callback.wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    _wait(callback_started)
+    dispatcher.submit(_frame(2))
+    admission_errors: list[BaseException] = []
+    submit_started = Event()
+
+    def blocked_submit() -> None:
+        submit_started.set()
+        try:
+            dispatcher.submit(_frame(3))
+        except BaseException as exception:
+            admission_errors.append(exception)
+
+    submitter = Thread(target=blocked_submit)
+    submitter.start()
+    _wait(submit_started)
+
+    shutdown_thread = Thread(target=dispatcher.shutdown)
+    shutdown_thread.start()
+    _join(submitter)
+    assert len(admission_errors) == 1
+    assert isinstance(admission_errors[0], FrameDispatcherClosed)
+    assert dispatcher.diagnostics['scope'].accepted == 2
+
+    release_callback.set()
+    _join(shutdown_thread)
+
+    assert processed == [1, 2]
+    assert dispatcher.diagnostics['scope'].completed == 2
+    with pytest.raises(FrameDispatcherClosed):
+        dispatcher.submit(_frame(4))
+
+
+def test_multi_scope_admission_is_not_atomic_under_backpressure() -> None:
+    first_started = Event()
+    second_started = Event()
+    release_first = Event()
+    release_second = Event()
+    first_received: list[int] = []
+
+    def first_callback(frame: FrameData) -> None:
+        first_started.set()
+        first_received.append(frame.frame_id)
+        if frame.frame_id == 1:
+            assert release_first.wait(_WAIT_TIMEOUT)
+
+    def second_callback(_frame: FrameData) -> None:
+        second_started.set()
+        assert release_second.wait(_WAIT_TIMEOUT)
+
+    dispatcher = FrameDispatcher(
+        {'first': _plan(first_callback), 'second': _plan(second_callback)},
+        queue_capacity=1,
+        max_workers=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1), scopes=['second'])
+    _wait(second_started)
+    dispatcher.submit(_frame(2), scopes=['second'])
+    admission_errors: list[BaseException] = []
+
+    def submit_to_both() -> None:
+        try:
+            dispatcher.submit(_frame(3), scopes=['first', 'second'])
+        except BaseException as exception:
+            admission_errors.append(exception)
+
+    submitter = Thread(target=submit_to_both)
+    submitter.start()
+    _wait(first_started)
+
+    shutdown_thread = Thread(target=dispatcher.shutdown)
+    shutdown_thread.start()
+    _join(submitter)
+
+    assert isinstance(admission_errors[0], FrameDispatcherClosed)
+    assert dispatcher.diagnostics['first'].accepted == 1
+    assert dispatcher.diagnostics['second'].accepted == 2
+    release_first.set()
+    release_second.set()
+    _join(shutdown_thread)
+
+    assert 3 in first_received
+
+
+def test_shutdown_leaves_no_dispatch_workers() -> None:
+    dispatcher = FrameDispatcher(
+        {'scope': _plan(lambda _frame: None)},
+        queue_capacity=1,
+    )
+    dispatcher.start()
+    dispatcher.submit(_frame(1))
+    dispatcher.shutdown()
+
+    assert not any(thread.name.startswith('carla-frame-') for thread in enumerate())

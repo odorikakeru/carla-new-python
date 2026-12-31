@@ -72,6 +72,11 @@ At global scope: **INITIAL → participating scoped work → FINAL**. INITIAL bl
 
 Use bounded queues with explicit policies, potentially `latest`, `all` (with bounded overflow handling), `skip` and `block`. No unbounded backlog. A designated owner controls synchronous world ticking. Sensor frames require alignment with frame identifiers. Cancellation, exceptions and dynamic registration semantics remain to be specified.
 
+The hardware-independent frame dispatcher currently implements the lossless
+`block` behavior with one bounded FIFO queue per scope. Admission is atomic per
+scope, not as an all-scope broadcast. Later event types can evaluate separate
+policies once their delivery and lifecycle contracts are defined.
+
 ### Cross-frame callback concurrency (prototype)
 
 Default `max_concurrency=1` serializes invocations of the **same registration** across frames. Other registrations may run concurrently. `max_concurrency>1` or `-1` opts into overlap; the queue policy determines what happens to pending frames. The exact default pending-frame policy is still open and should not be conflated with the concurrency limit.

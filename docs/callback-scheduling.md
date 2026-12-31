@@ -62,6 +62,53 @@ frame = FrameData(frame_id=120, timestamp=4.0)
 results = plan.execute(frame, max_workers=2)
 ```
 
+## Dispatch multiple scope plans
+
+`FrameDispatcher` builds lossless, bounded pending-frame queues around existing
+plans. Start it explicitly, submit frames, and drain it before releasing related
+resources.
+
+```python
+from carla_new_python import CallbackScope, FrameData, FrameDispatcher
+
+simulation = CallbackScope()
+environment = CallbackScope()
+simulation.register(lambda frame: print('simulation', frame.frame_id))
+environment.register(lambda frame: print('environment', frame.frame_id))
+
+dispatcher = FrameDispatcher(
+    {
+        'simulation': simulation.build_schedule(),
+        'environment': environment.build_schedule(),
+    },
+    queue_capacity=16,
+    max_workers=2,
+)
+dispatcher.start()
+
+dispatcher.submit(FrameData(frame_id=120, timestamp=4.0))
+print(dispatcher.diagnostics)
+
+dispatcher.shutdown()  # stops admission and drains all accepted frames
+```
+
+One worker processes each scope's plan in FIFO admission order, without
+overlapping executions of that plan. Different scopes progress independently.
+`submit()` blocks if a selected scope queue is full; it does not drop or
+overwrite the frame.
+
+Passing `scopes=['simulation']` sends the frame only to that scope. A
+multi-scope call is not an atomic broadcast: selected scopes are admitted in
+iterable order, so an earlier scope can accept the frame while a later scope
+is blocked. Shutdown wakes blocked submitters with `FrameDispatcherClosed` but
+drains every admission that completed before the close.
+
+The diagnostics mapping is a read-only snapshot of pending queue depth and the
+accepted, completed, and failed frame counts for each scope. A failed plan does
+not kill the scope worker or prevent later accepted frames from running.
+`shutdown()` drains them all, then raises `FrameDispatchError`, an exception
+group containing each `FrameDispatchFailure` and its original cause.
+
 `FrameData` is frozen and slotted. The caller owns validation and reuse of its
 values; the scheduler does not keep the frame on the plan or registration.
 Plans can be reused sequentially with different frame objects.
@@ -114,12 +161,12 @@ threads are never forcibly terminated. Side effects from work already running
 when the failure is observed may therefore still occur. There is currently one
 failure policy and no exception aggregation.
 
-The scheduling API is hardware-independent and also works when the GIL is
-enabled, although CPU-bound speedup is not guaranteed. It does not provide
-asyncio, multiprocessing, cross-frame execution, controller proposal
-buffering, registration-level `max_concurrency`, global `INITIAL`/`FINAL`
-barriers, deadlines, frame dispatch queues, automatic ticking, frame skipping,
-backpressure, public cancellation, or configurable failure policies. It also
-does not provide runtime diagnostics. Those features, as well as CARLA state,
-controllers, proposal buffers, or native integration, remain deferred; their
-exact behavior is not settled by this guide.
+The scheduling and dispatch APIs are hardware-independent and also work when
+the GIL is enabled, although CPU-bound speedup is not guaranteed. They do not
+provide atomic multi-scope broadcast, asyncio, multiprocessing, controller
+proposal buffering, registration-level `max_concurrency`, global
+`INITIAL`/`FINAL` barriers, deadlines, automatic ticking, frame skipping,
+overwrite policies, public cancellation, forced shutdown, or configurable
+failure policies. CARLA state, controllers, proposal buffers, execution
+timing, and native integration also remain deferred. Their exact future
+behavior is not settled by this guide.
