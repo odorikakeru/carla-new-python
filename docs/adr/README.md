@@ -81,6 +81,7 @@ Copy the following structure, replacing the bracketed text. Keep **Context, Deci
 - [ADR-0004: Frame-Aware Callback Execution](0004-frame-aware-callback-execution.md) — Accepted for prototype; callback API requires caller-supplied frame metadata.
 - [ADR-0005: Selecting Nanobind for Native Bindings](0005-native-binding-library.md) — Accepted; LibCarla integration and lifecycle details remain open.
 - [ADR-0006: Frame Orchestration and Controller Execution Boundaries](0006-frame-orchestration-and-controller-execution-boundaries.md) — Accepted; completion receipts and explicit controller prerequisites coordinate the independent runtimes.
+- [ADR-0007: Free-Threaded Python and GIL Compatibility Policy](0007-free-threaded-python-and-gil-compatibility-policy.md) — Proposed; implementation and configuration details remain in review.
 
 ## Influences
 
