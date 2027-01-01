@@ -16,8 +16,9 @@ optimization.
 ## Status and scope
 
 This repository implements only a small, hardware-independent Python callback
-scheduling and proposal-publication core. There is no CARLA client, simulator
-connection, native binding, or sensor integration. A single `CallbackPlan`
+scheduling, proposal-publication, and experimental native-ingress core. There
+is no production CARLA client, simulator connection, native binding, or sensor
+integration. A single `CallbackPlan`
 represents the validated dependency graph and executes it in parallel by
 default with a runtime worker-count override. Callbacks receive immutable caller-supplied
 `FrameData`, and the exact same frame object is used throughout one synchronous
@@ -88,6 +89,14 @@ orchestrator.shutdown()
 The orchestrator owns the dispatcher and controller runtime in this composition;
 do not independently start or shut them down.
 
+The optional native ingress experiment builds a C++20 nanobind source that feeds
+plain synthetic frame records through a bounded native queue. Build it with the
+instructions in
+[experiments/native-ingress](experiments/native-ingress/README.md), then run
+`examples/native_ingress.py` through `NativeFrameIngress`. The extension is not
+part of the default Python installation and the experiment does not connect to
+CARLA.
+
 Zero-argument callbacks are no longer adapted or invoked; callbacks must accept
 one `FrameData` argument.
 
@@ -107,7 +116,9 @@ them on standard CPython 3.15.
 See the [callback scheduling guide](docs/callback-scheduling.md) for examples
 of scheduling, dispatch, and proposal publication, and the
 [callback runtime design](docs/design/callback-runtime.md) for current
-behavior and explicitly deferred features.
+behavior and explicitly deferred features. The
+[native ingress design](docs/design/native-ingress.md) records the implemented
+queue approach, lifecycle, GIL constraints, and remaining work.
 
 ## Roadmap
 
