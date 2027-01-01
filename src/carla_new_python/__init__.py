@@ -9,6 +9,16 @@ from .dispatching import (
     FrameDispatchSubmission,
     ScopeDispatchDiagnostics,
 )
+from .native_ingress import (
+    NativeFrameIngress,
+    NativeFrameRecord,
+    NativeFrameSource,
+    NativeIngressDiagnostics,
+    NativeIngressError,
+    NativeIngressFailure,
+    NativeIngressOutcome,
+    NativeIngressState,
+)
 from .orchestration import (
     ControllerExecutionReceipt,
     FrameOrchestrationDelivery,
@@ -54,6 +64,14 @@ __all__ = [
     'FrameOrchestrationFailure',
     'FrameOrchestrator',
     'FrameOrchestratorClosed',
+    'NativeFrameIngress',
+    'NativeFrameRecord',
+    'NativeFrameSource',
+    'NativeIngressDiagnostics',
+    'NativeIngressError',
+    'NativeIngressFailure',
+    'NativeIngressOutcome',
+    'NativeIngressState',
     'NO_UPDATE',
     'NoUpdateType',
     'Proposal',

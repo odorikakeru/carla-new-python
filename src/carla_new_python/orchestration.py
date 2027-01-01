@@ -424,6 +424,17 @@ class FrameOrchestrator:
             self._drain_owned_runtimes()
         self._raise_shutdown_result()
 
+    def is_current_thread_worker(self) -> bool:
+        """Return whether the caller is executing owned dispatcher or controller work."""
+        if self._dispatcher.is_current_thread_worker():
+            return True
+        if any(worker.is_current_thread_worker() for worker in self._workers.values()):
+            return True
+        return any(
+            registration.runtime.is_current_thread_worker()
+            for registration in self._registrations.values()
+        )
+
     def _queue_delivery(
         self,
         submission: FrameDispatchSubmission,
